@@ -2,9 +2,8 @@
 
 import pytest
 
-from app.services import ai_config, ai_usage, rag
+from app.services import ai_config, rag
 from app.services.rag import reciprocal_rank_fusion
-from app.services.rerank import RerankCallError
 
 
 class TestRRF:
