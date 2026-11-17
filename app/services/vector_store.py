@@ -15,8 +15,9 @@
 import asyncio
 import json
 import logging
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import chromadb
 
@@ -81,8 +82,21 @@ class VectorStore:
             # cosine 距离 —— 文本嵌入的常规选择
             metadata={"hnsw:space": "cosine"},
         )
+        self._listeners: list[Any] = []
         logger.info("向量库就绪：%s（collection=%s，现有 %d 条）",
                     path, settings.chroma_collection, self._collection.count())
+
+    def subscribe_change(self, callback: Any) -> None:
+        """注册向量库数据变更（写入/删除）监听器，供 BM25 等倒排索引缓存失效使用。"""
+        self._listeners.append(callback)
+
+    def _notify_change(self, kb_id: int | None = None) -> None:
+        """通知所有已注册的变更监听器。"""
+        for fn in self._listeners:
+            try:
+                fn(kb_id)
+            except Exception:
+                logger.warning("向量库变更通知失败", exc_info=True)
 
     # ---------- 维度校验 ----------
 
@@ -194,12 +208,13 @@ class VectorStore:
         def _write() -> None:
             self._collection.add(
                 ids=ids,
-                embeddings=embeddings,
+                embeddings=cast(Any, embeddings),
                 documents=chunks,
-                metadatas=metadatas,
+                metadatas=cast(Any, metadatas),
             )
 
         await asyncio.to_thread(_write)
+        self._notify_change(kb_id)
         logger.info("向量写入完成：documentId=%s，%d 条（kb=%s）", doc_id, len(ids), kb_id)
         return ids
 
@@ -234,9 +249,9 @@ class VectorStore:
             else {"knowledge_base_id": {"$in": kb_ids}}
         )
 
-        def _query() -> dict:
+        def _query() -> Any:
             return self._collection.query(
-                query_embeddings=[query_embedding],
+                query_embeddings=cast(Any, [query_embedding]),
                 n_results=k,
                 where=where_filter,     # ★ 单库精确匹配或多库 $in 联合检索
                 include=["documents", "metadatas", "distances"],
@@ -282,6 +297,43 @@ class VectorStore:
             self._collection.delete(where={"document_id": doc_id})
 
         await asyncio.to_thread(_delete)
+        self._notify_change(None)
+
+    async def get_by_knowledge_base(
+        self,
+        knowledge_base_id: int | str | Sequence[int | str],
+    ) -> list[dict[str, Any]]:
+        """获取指定知识库（支持单库或公私域多库联合）下的所有分块数据，供 BM25 倒排索引构建。"""
+        kb_ids = self._require_kb_ids(knowledge_base_id)
+        where_filter: dict[str, Any] = (
+            {"knowledge_base_id": kb_ids[0]}
+            if len(kb_ids) == 1
+            else {"knowledge_base_id": {"$in": kb_ids}}
+        )
+
+        def _get() -> Any:
+            return self._collection.get(
+                where=where_filter,
+                include=["documents", "metadatas"],
+            )
+
+        raw = await asyncio.to_thread(_get)
+        ids = raw.get("ids") or []
+        docs = raw.get("documents") or []
+        metas = raw.get("metadatas") or []
+
+        results = []
+        for i, doc_id in enumerate(ids):
+            meta = metas[i] if i < len(metas) and metas[i] else {}
+            content = docs[i] if i < len(docs) and docs[i] else ""
+            results.append({
+                "chunkId": doc_id,
+                "documentId": meta.get("document_id"),
+                "knowledgeBaseId": meta.get("knowledge_base_id"),
+                "chunkIndex": meta.get("chunk_index"),
+                "content": content,
+            })
+        return results
 
     async def count(self) -> int:
         """collection 里的总向量数（调试用）。"""
@@ -303,7 +355,7 @@ class VectorStore:
             raise ValueError(f"knowledge_base_id 不是合法整数：{value!r}") from exc
 
     @classmethod
-    def _require_kb_ids(cls, value: int | str | list[int | str] | None) -> list[int]:
+    def _require_kb_ids(cls, value: int | str | Sequence[int | str] | None) -> list[int]:
         """校验并解析单或多个 knowledge_base_id（支持逗号分隔如 '3,6' 或列表 [3, 6]）。"""
         if value is None:
             raise ValueError(
