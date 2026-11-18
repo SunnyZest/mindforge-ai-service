@@ -14,6 +14,7 @@ def reset_agent_store(monkeypatch):
     monkeypatch.setattr(agent_store, "_skills_by_code", {})
     monkeypatch.setattr(agent_store, "_remote_loaded", False)
     monkeypatch.setattr(agent_store, "_last_error", None)
+    monkeypatch.setattr(agent_store, "_refreshed_at", None)
     yield
 
 
@@ -23,15 +24,16 @@ async def test_agent_multi_step_react_with_skill_and_hybrid_rag(reset_agent_stor
     「帮我看上周投了哪些岗位，针对字节跳动那个岗位，帮我出一道高频面试题」
     Step 1: load_skill + query_user_jobs (并发)
     Step 2: get_job_detail + search_knowledge_base (并发，并收集引用 sources)
-    Step 3: 产出最终回答，验证 SSE 事件序列 tool_call -> tool_result -> sources -> delta -> done
+    Step 3: 真流式逐块产出最终回答，验证 SSE 事件序列 tool_call -> tool_result -> sources -> delta* -> done
     """
     turn = 0
 
-    async def fake_chat_with_tools(messages, *, tools=None, **kwargs):
+    async def fake_chat_with_tools_stream(messages, *, tools=None, **kwargs):
         nonlocal turn
         turn += 1
         if turn == 1:
-            return {
+            yield {
+                "type": "finish",
                 "content": "",
                 "tool_calls": [
                     {
@@ -52,8 +54,10 @@ async def test_agent_multi_step_react_with_skill_and_hybrid_rag(reset_agent_stor
                     },
                 ],
             }
+            return
         if turn == 2:
-            return {
+            yield {
+                "type": "finish",
                 "content": "",
                 "tool_calls": [
                     {
@@ -74,8 +78,14 @@ async def test_agent_multi_step_react_with_skill_and_hybrid_rag(reset_agent_stor
                     },
                 ],
             }
-        return {
-            "content": "上周你投递了【字节跳动-Java后端研发】。结合 JD 与智库真题，为你定制高频面试题：如何设计高并发下 Redis 与 MySQL 双写一致性方案？",
+            return
+        part1 = "上周你投递了【字节跳动-Java后端研发】。"
+        part2 = "结合 JD 与智库真题，为你定制高频面试题：如何设计高并发下 Redis 与 MySQL 双写一致性方案？"
+        yield {"type": "delta", "text": part1}
+        yield {"type": "delta", "text": part2}
+        yield {
+            "type": "finish",
+            "content": part1 + part2,
             "tool_calls": [],
         }
 
@@ -103,7 +113,7 @@ async def test_agent_multi_step_react_with_skill_and_hybrid_rag(reset_agent_stor
             False,
         )
 
-    monkeypatch.setattr(agent.llm_service, "chat_with_tools", fake_chat_with_tools)
+    monkeypatch.setattr(agent.llm_service, "chat_with_tools_stream", fake_chat_with_tools_stream)
     monkeypatch.setattr(agent_tools.java_client, "agent_query_jobs", fake_query_jobs)
     monkeypatch.setattr(agent_tools.java_client, "agent_get_job_detail", fake_job_detail)
     monkeypatch.setattr(agent_tools.rag, "search", fake_rag_search)
@@ -119,13 +129,18 @@ async def test_agent_multi_step_react_with_skill_and_hybrid_rag(reset_agent_stor
     types = [e["type"] for e in events]
     assert types.count("tool_call") == 4
     assert types.count("tool_result") == 4
-    assert "sources" in types
-    assert "delta" in types
+    assert types.count("sources") == 1
+    assert types.count("delta") == 2
+    assert types.index("sources") < types.index("delta")
     assert types[-1] == "done"
 
     sources_evt = next(e for e in events if e["type"] == "sources")
     assert len(sources_evt["sources"]) == 1
     assert sources_evt["sources"][0]["chunkId"] == "doc9-chunk0"
+
+    deltas = [e["text"] for e in events if e["type"] == "delta"]
+    assert deltas[0] == "上周你投递了【字节跳动-Java后端研发】。"
+    assert "Redis" in deltas[1]
 
     done_evt = events[-1]
     assert done_evt["hasAnswer"] is True
@@ -139,9 +154,10 @@ async def test_agent_duplicate_call_guard_and_max_steps_synthesis(reset_agent_st
     """验证重复相同调用拦截 + 达到最大步数时自动触发无工具流式总结兜底。"""
     job_call_count = 0
 
-    async def fake_chat_with_tools(messages, **kwargs):
+    async def fake_chat_with_tools_stream(messages, **kwargs):
         # 始终执着调用同一个工具
-        return {
+        yield {
+            "type": "finish",
             "content": "",
             "tool_calls": [
                 {
@@ -160,7 +176,7 @@ async def test_agent_duplicate_call_guard_and_max_steps_synthesis(reset_agent_st
     async def fake_chat_stream(messages, **kwargs):
         yield "总结：你投递了腾讯后台开发岗位。"
 
-    monkeypatch.setattr(agent.llm_service, "chat_with_tools", fake_chat_with_tools)
+    monkeypatch.setattr(agent.llm_service, "chat_with_tools_stream", fake_chat_with_tools_stream)
     monkeypatch.setattr(agent.llm_service, "chat_stream", fake_chat_stream)
     monkeypatch.setattr(agent_tools.java_client, "agent_query_jobs", fake_query_jobs)
 
@@ -197,8 +213,12 @@ async def test_custom_http_tool_blocks_ssrf():
 
 @pytest.mark.anyio
 async def test_agent_store_remote_override_disables_builtin(reset_agent_store, monkeypatch):
-    """验证从 Java 拉取到管理端配置后，管理员禁用内置工具立即生效。"""
-    assert len(agent_store.list_enabled_tools()) == 6
+    """验证从 Java 拉取到管理端配置后，管理员禁用内置工具立即生效，且 snapshot 正确记录同步态。"""
+    before = agent_store.snapshot()
+    assert before["source"] == "fallback"
+    assert before["toolCount"] == 6
+    assert before["skillCount"] == 3
+    assert before["refreshedAt"] is None
 
     async def fake_remote():
         return {
@@ -224,3 +244,10 @@ async def test_agent_store_remote_override_disables_builtin(reset_agent_store, m
     assert len(enabled) == 1
     assert enabled[0].code == "query_user_jobs"
     assert agent_store.get_tool("extract_web_url") is None
+
+    after = agent_store.snapshot()
+    assert after["source"] == "java"
+    assert after["toolCount"] == 1
+    assert after["skillCount"] == 0
+    assert after["refreshedAt"] is not None
+    assert after["lastError"] is None

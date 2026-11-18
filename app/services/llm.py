@@ -6,6 +6,7 @@
 import logging
 import time
 from collections.abc import AsyncIterator
+from typing import Any
 
 from openai import AsyncOpenAI
 
@@ -359,6 +360,132 @@ class LlmService:
 
         _report(scene, user_id, config, started, usage=resp.usage)
         return {"content": content, "tool_calls": normalized_calls}
+
+    async def chat_with_tools_stream(
+        self,
+        messages: list[dict],
+        *,
+        tools: list[dict] | None = None,
+        tool_choice: str = "auto",
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        timeout: float | None = None,
+        scene: str = ai_usage.SCENE_RAG_CHAT,
+        user_id: str | int | None = None,
+        enable_thinking: bool | None = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """流式 Function Calling 决策与生成。
+
+        与 `chat_with_tools` 的区别：当模型决定直接回答（含工具循环结束后的最终总结轮）时，
+        每收到一个内容 token 就立刻产出 `{"type": "delta", "text": ...}`，首字响应快 2~4 秒；
+        若本轮产出的是工具调用，则按 `tool_calls[index]` 增量拼接，流结束时统一产出
+        `{"type": "finish", "content": str, "tool_calls": [...]}`。
+        """
+        if not messages:
+            raise ValueError("messages 不能为空")
+
+        self._ensure_configured()
+
+        config = ai_config.get(ai_config.SCENE_CHAT)
+        final_temperature, final_max_tokens = self._resolve(config, temperature, max_tokens)
+        started = time.monotonic()
+
+        base_kwargs: dict[str, Any] = {
+            "model": config.model,
+            "messages": messages,
+            "temperature": final_temperature,
+            "max_tokens": final_max_tokens,
+            "timeout": timeout,
+            "extra_body": _thinking_body(enable_thinking),
+            "stream": True,
+        }
+        if tools:
+            base_kwargs["tools"] = tools
+            base_kwargs["tool_choice"] = tool_choice
+
+        async def _create(include_usage: bool):
+            kwargs = dict(base_kwargs)
+            if include_usage:
+                kwargs["stream_options"] = {"include_usage": True}
+            return await self._client().chat.completions.create(**kwargs)
+
+        try:
+            stream = await _create(True)
+        except Exception as exc:                     # noqa: BLE001
+            if "stream_options" not in str(exc):
+                _report(scene, user_id, config, started, status=ai_usage.FAILED,
+                        error=f"{type(exc).__name__}: {exc}")
+                raise LlmCallError(
+                    f"Agent 流式模型调用失败：{type(exc).__name__}: {exc}"
+                ) from exc
+            logger.warning("当前模型不支持 stream_options，Agent 流式本轮拿不到 token 用量：%s", exc)
+            try:
+                stream = await _create(False)
+            except Exception as retry_exc:           # noqa: BLE001
+                _report(scene, user_id, config, started, status=ai_usage.FAILED,
+                        error=f"{type(retry_exc).__name__}: {retry_exc}")
+                raise LlmCallError(
+                    f"Agent 流式模型调用失败：{type(retry_exc).__name__}: {retry_exc}"
+                ) from retry_exc
+
+        usage = None
+        content_parts: list[str] = []
+        tool_calls_by_index: dict[int, dict[str, str]] = {}
+
+        try:
+            async for chunk in stream:
+                if getattr(chunk, "usage", None):
+                    usage = chunk.usage
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                text = getattr(delta, "content", None)
+                if text:
+                    content_parts.append(text)
+                    yield {"type": "delta", "text": text}
+                for tc in (getattr(delta, "tool_calls", None) or []):
+                    idx = int(getattr(tc, "index", 0) or 0)
+                    entry = tool_calls_by_index.setdefault(
+                        idx, {"id": "", "name": "", "arguments": ""}
+                    )
+                    tc_id = getattr(tc, "id", None)
+                    if tc_id:
+                        entry["id"] = str(tc_id)
+                    fn = getattr(tc, "function", None)
+                    if fn is not None:
+                        fn_name = getattr(fn, "name", None)
+                        if fn_name:
+                            entry["name"] += str(fn_name)
+                        fn_args = getattr(fn, "arguments", None)
+                        if fn_args:
+                            entry["arguments"] += str(fn_args)
+        except Exception as exc:                     # noqa: BLE001
+            _report(scene, user_id, config, started, status=ai_usage.FAILED,
+                    error=f"Agent 流式中断 {type(exc).__name__}: {exc}")
+            raise LlmCallError(
+                f"Agent 流式对话中断：{type(exc).__name__}: {exc}"
+            ) from exc
+
+        normalized_calls: list[dict[str, Any]] = []
+        for idx in sorted(tool_calls_by_index):
+            entry = tool_calls_by_index[idx]
+            if not entry["name"] and not entry["arguments"]:
+                continue
+            normalized_calls.append({
+                "id": entry["id"],
+                "type": "function",
+                "function": {
+                    "name": entry["name"],
+                    "arguments": entry["arguments"] or "{}",
+                },
+            })
+
+        _report(scene, user_id, config, started, usage=usage)
+        yield {
+            "type": "finish",
+            "content": "".join(content_parts).strip(),
+            "tool_calls": normalized_calls,
+        }
 
     async def aclose(self) -> None:
         # client 是懒建的，可能压根没建过

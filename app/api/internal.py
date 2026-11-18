@@ -853,15 +853,21 @@ async def agent_tool_test(req: AgentToolTestRequest) -> dict:
     }
 
 
+@router.get("/agent/status", summary="查询 Agent 工具与技能内存运行态快照")
+async def agent_runtime_status() -> dict:
+    """只读返回 Python 内存当前生效的 Agent 工具/技能数量、来源与上次同步时间。"""
+    return {"code": 0, "message": "成功", "data": agent_store.snapshot()}
+
+
 @router.post("/agent/config/refresh", summary="主动触发 Agent 工具与技能缓存热刷新")
 async def agent_config_refresh() -> dict:
     """管理员在后台增删改工具/技能后，Java 可主动通知 Python 立即刷新缓存（无需等 60 秒）。"""
     try:
-        t_cnt, s_cnt = await agent_store.refresh_once()
+        await agent_store.refresh_once()
         return {
             "code": 0,
             "message": "成功",
-            "data": {"toolCount": t_cnt, "skillCount": s_cnt},
+            "data": agent_store.snapshot(),
         }
     except Exception as exc:  # noqa: BLE001
         logger.warning("主动刷新 Agent 配置失败：%s", exc)

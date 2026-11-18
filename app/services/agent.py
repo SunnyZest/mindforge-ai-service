@@ -35,7 +35,6 @@ logger = logging.getLogger(__name__)
 
 MAX_AGENT_STEPS = 5
 _MAX_HISTORY_TURNS = 6
-_DELTA_CHUNK_SIZE = 48
 
 
 def _build_system_prompt(
@@ -159,22 +158,52 @@ async def agent_chat_stream(
     tool_trace: list[dict[str, Any]] = []
 
     final_answer: str | None = None
+    sources_emitted = False
     safe_max_steps = max(1, min(10, int(max_steps or MAX_AGENT_STEPS)))
 
     for step in range(1, safe_max_steps + 1):
-        decision = await llm_service.chat_with_tools(
+        tool_calls: list[dict[str, Any]] = []
+        content = ""
+        streamed_any_delta = False
+
+        async for chunk in llm_service.chat_with_tools_stream(
             messages,
             tools=openai_tools if openai_tools else None,
             tool_choice="auto",
             scene=ai_usage.SCENE_RAG_CHAT,
             user_id=user_id,
-        )
-
-        tool_calls = decision.get("tool_calls") or []
-        content = (decision.get("content") or "").strip()
+        ):
+            ctype = chunk.get("type")
+            if ctype == "delta":
+                delta_text = str(chunk.get("text") or "")
+                if delta_text:
+                    if not sources_emitted:
+                        yield {
+                            "type": "sources",
+                            "sources": collected_sources,
+                            "hasContext": bool(collected_sources),
+                            "contextTruncated": False,
+                        }
+                        sources_emitted = True
+                    streamed_any_delta = True
+                    yield {"type": "delta", "text": delta_text}
+            elif ctype == "finish":
+                content = str(chunk.get("content") or "").strip()
+                tool_calls = chunk.get("tool_calls") or []
 
         if not tool_calls:
             final_answer = content
+            # 兜底：若模型（或测试桩）仅返回了 finish 正文未发 delta，补推一次 sources + delta
+            if final_answer and not streamed_any_delta:
+                if not sources_emitted:
+                    yield {
+                        "type": "sources",
+                        "sources": collected_sources,
+                        "hasContext": bool(collected_sources),
+                        "contextTruncated": False,
+                    }
+                    sources_emitted = True
+                yield {"type": "delta", "text": final_answer}
             break
 
         # 写回 assistant 的 tool_calls 决策消息（符合 OpenAI 协议）
@@ -239,6 +268,7 @@ async def agent_chat_stream(
         exec_results = await asyncio.gather(*(_run_one(p) for p in prepared))
 
         # 回写 role=tool 消息并推送 tool_result 事件
+        new_sources_added = False
         for entry, res in zip(prepared, exec_results, strict=True):
             call_id, tool_name, display_name, tool_type, args, _, _ = entry
 
@@ -247,6 +277,7 @@ async def agent_chat_stream(
                 if cid and cid not in seen_source_ids:
                     seen_source_ids.add(cid)
                     collected_sources.append(src)
+                    new_sources_added = True
 
             trace_item = {
                 "callId": call_id,
@@ -278,15 +309,21 @@ async def agent_chat_stream(
                 "content": res.output_text,
             })
 
-    # 先推送检索引用来源（保持与普通 RAG 流式协议一致）
-    yield {
-        "type": "sources",
-        "sources": collected_sources,
-        "hasContext": bool(collected_sources),
-        "contextTruncated": False,
-    }
+        # 若本轮补充了新的知识库引用来源，允许在后续最终总结轮重新推送完整 sources
+        if new_sources_added:
+            sources_emitted = False
 
-    # 如果超过最大步数仍未吐出最终正文，发起一次流式总结兜底
+    # 保证 sources 至少推送一次（如空回答、或触及最大步数进入兜底总结前）
+    if not sources_emitted:
+        yield {
+            "type": "sources",
+            "sources": collected_sources,
+            "hasContext": bool(collected_sources),
+            "contextTruncated": False,
+        }
+        sources_emitted = True
+
+    # 如果超过最大步数仍未吐出最终正文，发起一次无工具流式总结兜底
     if final_answer is None:
         logger.info("Agent 达到最大工具步数（%d），切换无工具流式总结兜底", safe_max_steps)
         messages.append({
@@ -302,10 +339,6 @@ async def agent_chat_stream(
             chunks.append(delta)
             yield {"type": "delta", "text": delta}
         final_answer = "".join(chunks).strip()
-    else:
-        # 已有最终回答文本：按平滑分片吐出 delta，保持前端打字机渲染一致
-        for i in range(0, len(final_answer), _DELTA_CHUNK_SIZE):
-            yield {"type": "delta", "text": final_answer[i : i + _DELTA_CHUNK_SIZE]}
 
     yield {
         "type": "done",

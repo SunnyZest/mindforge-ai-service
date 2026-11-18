@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.clients.java_client import java_client
@@ -18,6 +19,7 @@ from app.clients.java_client import java_client
 logger = logging.getLogger(__name__)
 
 REFRESH_SECONDS = 60
+_CST = timezone(timedelta(hours=8))
 
 TOOL_TYPE_BUILTIN = "BUILTIN"
 TOOL_TYPE_HTTP_API = "HTTP_API"
@@ -239,6 +241,7 @@ _tools_by_code: dict[str, AgentToolDef] = {}
 _skills_by_code: dict[str, AgentSkillDef] = {}
 _remote_loaded: bool = False
 _last_error: str | None = None
+_refreshed_at: datetime | None = None
 
 
 def _parse_json_dict(raw: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -351,9 +354,22 @@ def last_error() -> str | None:
     return _last_error
 
 
+def snapshot() -> dict[str, Any]:
+    """导出当前内存缓存运行态快照（供管理端 Agent 页展示同步状态）。"""
+    tools = list_enabled_tools()
+    skills = list_enabled_skills()
+    return {
+        "toolCount": len(tools),
+        "skillCount": len(skills),
+        "source": "java" if _remote_loaded else "fallback",
+        "refreshedAt": _refreshed_at.isoformat() if _refreshed_at else None,
+        "lastError": _last_error,
+    }
+
+
 async def refresh_once() -> tuple[int, int]:
     """从 Java 拉取最新 Agent 工具与技能配置并原子替换缓存。"""
-    global _tools_by_code, _skills_by_code, _remote_loaded, _last_error
+    global _tools_by_code, _skills_by_code, _remote_loaded, _last_error, _refreshed_at
     try:
         data = await java_client.get_agent_runtime_config()
     except Exception as exc:  # noqa: BLE001
@@ -383,6 +399,7 @@ async def refresh_once() -> tuple[int, int]:
         _skills_by_code = new_skills
         _remote_loaded = True
     _last_error = None
+    _refreshed_at = datetime.now(_CST).replace(microsecond=0)
     return len(new_tools), len(new_skills)
 
 
