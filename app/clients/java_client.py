@@ -191,6 +191,80 @@ class JavaClient:
         body = resp.json()
         return body.get("data") or []
 
+    # ---------- ⑥ Agent 工具配置与业务回调 ----------
+
+    async def get_agent_runtime_config(self) -> dict:
+        """拉取管理端启用的 Agent Tools（含解密后的密钥头）与 Skills。"""
+        resp = await self._client.get(self._url("/internal/agent/runtime-config"))
+        self._raise_for_status(resp, "拉取 Agent 运行时配置")
+        body = resp.json()
+        return body.get("data") or {}
+
+    async def agent_query_jobs(
+        self,
+        user_id: str | int,
+        *,
+        keyword: str | None = None,
+        stage: str | None = None,
+        days_ago: int | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        """Agent 内置工具：查询指定用户的求职投递记录（严格按 userId 隔离）。"""
+        params: dict[str, str | int] = {"limit": limit}
+        if keyword:
+            params["keyword"] = keyword
+        if stage:
+            params["stage"] = stage
+        if days_ago is not None:
+            params["daysAgo"] = days_ago
+        resp = await self._client.get(
+            self._url(f"/internal/agent/users/{user_id}/jobs"),
+            params=params,
+        )
+        self._raise_for_status(resp, "Agent 查询用户投递岗位")
+        body = resp.json()
+        return body.get("data") or []
+
+    async def agent_get_job_detail(self, user_id: str | int, job_id: str | int) -> dict | None:
+        """Agent 内置工具：查询用户指定岗位 JD 详情。"""
+        resp = await self._client.get(
+            self._url(f"/internal/agent/users/{user_id}/jobs/{job_id}"),
+        )
+        if resp.status_code == 404:
+            return None
+        self._raise_for_status(resp, "Agent 查询岗位详情")
+        body = resp.json()
+        return body.get("data")
+
+    async def agent_list_resumes(self, user_id: str | int, *, limit: int = 5) -> list[dict]:
+        """Agent 内置工具：查询用户简历及结构化技能摘要。"""
+        resp = await self._client.get(
+            self._url(f"/internal/agent/users/{user_id}/resumes"),
+            params={"limit": limit},
+        )
+        self._raise_for_status(resp, "Agent 查询用户简历")
+        body = resp.json()
+        return body.get("data") or []
+
+    async def agent_get_mistakes(
+        self,
+        user_id: str | int,
+        *,
+        mastery_status: str | None = None,
+        limit: int = 10,
+    ) -> dict:
+        """Agent 内置工具：查询用户面试错题本统计与薄弱题列表。"""
+        params: dict[str, str | int] = {"limit": limit}
+        if mastery_status:
+            params["masteryStatus"] = mastery_status
+        resp = await self._client.get(
+            self._url(f"/internal/agent/users/{user_id}/mistakes"),
+            params=params,
+        )
+        self._raise_for_status(resp, "Agent 查询用户错题本")
+        body = resp.json()
+        return body.get("data") or {}
+
     # ---------- 生命周期 ----------
 
     async def aclose(self) -> None:

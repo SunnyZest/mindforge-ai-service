@@ -282,6 +282,84 @@ class LlmService:
                 f"对话模型调用失败：{type(exc).__name__}: {exc}"
             ) from exc
 
+    async def chat_with_tools(
+        self,
+        messages: list[dict],
+        *,
+        tools: list[dict] | None = None,
+        tool_choice: str = "auto",
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        timeout: float | None = None,
+        scene: str = ai_usage.SCENE_RAG_CHAT,
+        user_id: str | int | None = None,
+        enable_thinking: bool | None = False,
+    ) -> dict:
+        """支持 Function Calling（Tool Use）的单轮决策对话。
+
+        Returns:
+            {
+              "content": str,
+              "tool_calls": [
+                  {"id": "...", "type": "function", "function": {"name": "...", "arguments": "{...}"}},
+                  ...
+              ]
+            }
+        """
+        if not messages:
+            raise ValueError("messages 不能为空")
+
+        self._ensure_configured()
+
+        config = ai_config.get(ai_config.SCENE_CHAT)
+        final_temperature, final_max_tokens = self._resolve(config, temperature, max_tokens)
+        started = time.monotonic()
+
+        kwargs: dict = {
+            "model": config.model,
+            "messages": messages,
+            "temperature": final_temperature,
+            "max_tokens": final_max_tokens,
+            "timeout": timeout,
+            "extra_body": _thinking_body(enable_thinking),
+        }
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = tool_choice
+
+        try:
+            resp = await self._client().chat.completions.create(**kwargs)
+        except Exception as exc:                     # noqa: BLE001
+            _report(scene, user_id, config, started, status=ai_usage.FAILED,
+                    error=f"{type(exc).__name__}: {exc}")
+            raise LlmCallError(
+                f"Agent 模型调用失败：{type(exc).__name__}: {exc}"
+            ) from exc
+
+        if not resp.choices:
+            _report(scene, user_id, config, started, status=ai_usage.FAILED,
+                    error="模型返回了空结果")
+            raise LlmCallError("Agent 模型返回了空结果")
+
+        msg = resp.choices[0].message
+        content = (msg.content or "").strip()
+        normalized_calls: list[dict] = []
+        for tc in (msg.tool_calls or []):
+            fn = getattr(tc, "function", None)
+            if fn is None:
+                continue
+            normalized_calls.append({
+                "id": getattr(tc, "id", "") or "",
+                "type": "function",
+                "function": {
+                    "name": getattr(fn, "name", "") or "",
+                    "arguments": getattr(fn, "arguments", "") or "{}",
+                },
+            })
+
+        _report(scene, user_id, config, started, usage=resp.usage)
+        return {"content": content, "tool_calls": normalized_calls}
+
     async def aclose(self) -> None:
         # client 是懒建的，可能压根没建过
         if self._openai is not None:

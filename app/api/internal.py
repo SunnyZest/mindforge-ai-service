@@ -14,16 +14,33 @@ Java 在调过来之前已经完成了权限检查，并把确认过的 userId /
 import asyncio
 import json
 import logging
+from typing import Any
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.core.security import verify_service_token
-from app.services import ai_config, chat, interview, invitation, job, match, rag, resume, salary
+from app.core.ssrf import SsrfBlockedError
+from app.services import (
+    agent,
+    agent_store,
+    agent_tools,
+    ai_config,
+    chat,
+    interview,
+    invitation,
+    job,
+    match,
+    mcp_client,
+    rag,
+    resume,
+    salary,
+)
 from app.services.downloader import download_bytes
 from app.services.embedding import EmbeddingCallError
 from app.services.llm import LlmCallError
+from app.services.mcp_client import McpCallError
 from app.services.parser import parse
 
 logger = logging.getLogger(__name__)
@@ -96,6 +113,10 @@ class RagChatRequest(BaseModel):
     query: str = Field(min_length=1, description="用户问题")
     topK: int = Field(default=8, ge=1, le=50, description="检索片段数")
     enableRerank: bool = Field(default=False, description="是否用 rerank 模型精排。未配置 RERANK 模型或调用失败时降级回向量序，响应里的 reranked 字段如实反映是否生效")
+    enableAgent: bool = Field(
+        default=False,
+        description="是否开启求职助手 Agent（Function Calling 多工具调度 + Skills 渐进式加载）模式",
+    )
     promptId: str | None = Field(
         default=None,
         description="回答风格 id（用户在界面上选的，见 GET /app/prompts）。"
@@ -109,18 +130,23 @@ class RagChatRequest(BaseModel):
     )
 
 
-@router.post("/rag/chat", summary="基于知识库的问答")
+@router.post("/rag/chat", summary="基于知识库的问答（支持 Agent 多工具模式）")
 async def rag_chat(req: RagChatRequest) -> dict:
-    """检索知识库并生成回答。
+    """检索知识库并生成回答；enableAgent=True 时切换为 ReAct 多工具调度 Agent。"""
+    if req.enableAgent:
+        result = await agent.agent_chat(
+            query=req.query,
+            user_id=req.userId,
+            knowledge_base_id=req.knowledgeBaseId,
+            top_k=req.topK,
+            history=[h.model_dump() for h in req.history],
+            enable_rerank=req.enableRerank,
+        )
+        logger.info("Agent 对话请求：user=%s kb=%s conv=%s → hasAnswer=%s，%d 次工具调用，%d 个引用",
+                    req.userId, req.knowledgeBaseId, req.conversationId,
+                    result["hasAnswer"], len(result.get("toolTrace") or []), len(result["sources"]))
+        return {"code": 0, "message": "成功", "data": result}
 
-    和 /rag/search 的区别：search 只返回片段，chat 会基于片段生成一段回答。
-
-    ⚠️ hasContext 和 hasAnswer 是两回事，前端别混用：
-    - hasContext  —— 有没有检索到片段。展示「参考了 N 个片段」用它
-    - hasAnswer   —— 模型有没有给出实质回答。判断「要不要显示答案」用它
-    两者都是 True 是常态；hasContext=True + hasAnswer=False 也常见 ——
-    检索到了片段，但片段里没有用户问的那个信息，模型如实说「资料里没有」。
-    """
     result = await chat.chat(
         knowledge_base_id=req.knowledgeBaseId,
         query=req.query,
@@ -178,14 +204,26 @@ async def rag_chat_stream(req: RagChatRequest) -> StreamingResponse:
 
     async def event_source():
         try:
-            async for evt in chat.chat_stream(
-                knowledge_base_id=req.knowledgeBaseId,
-                query=req.query,
-                top_k=req.topK,
-                history=[h.model_dump() for h in req.history],
-                prompt_id=req.promptId,
-                enable_rerank=req.enableRerank,
-            ):
+            stream_iter = (
+                agent.agent_chat_stream(
+                    query=req.query,
+                    user_id=req.userId,
+                    knowledge_base_id=req.knowledgeBaseId,
+                    top_k=req.topK,
+                    history=[h.model_dump() for h in req.history],
+                    enable_rerank=req.enableRerank,
+                )
+                if req.enableAgent
+                else chat.chat_stream(
+                    knowledge_base_id=req.knowledgeBaseId,
+                    query=req.query,
+                    top_k=req.topK,
+                    history=[h.model_dump() for h in req.history],
+                    prompt_id=req.promptId,
+                    enable_rerank=req.enableRerank,
+                )
+            )
+            async for evt in stream_iter:
                 yield _sse(evt["type"], evt)
 
         except ValueError as exc:
@@ -737,3 +775,94 @@ async def ai_status() -> dict:
             "configSource": chat_cfg.source,
         },
     }
+
+
+# ---------- Agent 工具探测、在线测试与热刷新（供管理端调用） ----------
+
+
+class McpDiscoverRequest(BaseModel):
+    """MCP Server 工具探测请求。"""
+
+    serverUrl: str = Field(min_length=1, description="MCP Server Streamable HTTP URL")
+    headers: dict[str, str] = Field(default_factory=dict, description="可选的鉴权请求头")
+    timeoutSeconds: int = Field(default=15, ge=1, le=60, description="探测超时秒数")
+
+
+@router.post("/agent/mcp/discover", summary="探测外部 MCP Server 工具列表")
+async def agent_mcp_discover(req: McpDiscoverRequest) -> dict:
+    """调用标准 MCP Client `tools/list`，返回外部 MCP Server 暴露的工具定义。"""
+    try:
+        tools = await mcp_client.discover_tools(
+            req.serverUrl,
+            headers=req.headers or None,
+            timeout_seconds=float(req.timeoutSeconds),
+        )
+        return {"code": 0, "message": "成功", "data": {"tools": tools, "total": len(tools)}}
+    except SsrfBlockedError as exc:
+        return {"code": 40001, "message": f"安全策略拦截：{exc}", "data": None}
+    except McpCallError as exc:
+        return {"code": 50201, "message": str(exc), "data": None}
+
+
+class AgentToolTestRequest(BaseModel):
+    """管理端单工具在线试运行请求。"""
+
+    code: str = Field(min_length=1)
+    name: str = Field(default="")
+    description: str = Field(default="")
+    toolType: str = Field(default="HTTP_API", description="BUILTIN / HTTP_API / MCP_HTTP")
+    parametersSchema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
+    httpUrl: str | None = Field(default=None)
+    httpMethod: str = Field(default="POST")
+    mcpToolName: str | None = Field(default=None)
+    authHeaders: dict[str, str] = Field(default_factory=dict)
+    timeoutSeconds: int = Field(default=15, ge=1, le=60)
+    arguments: dict[str, Any] = Field(default_factory=dict, description="测试调用入参")
+    testUserId: str | None = Field(default=None, description="测试 BUILTIN 工具时的模拟用户 ID")
+    knowledgeBaseId: str | None = Field(default=None, description="测试知识库检索时的知识库 ID")
+
+
+@router.post("/agent/tools/test", summary="在线试运行一个 Agent 工具（管理员调试用）")
+async def agent_tool_test(req: AgentToolTestRequest) -> dict:
+    tool_def = agent_store.AgentToolDef(
+        code=req.code.strip(),
+        name=(req.name or req.code).strip(),
+        description=(req.description or req.code).strip(),
+        tool_type=req.toolType.strip().upper(),
+        parameters_schema=req.parametersSchema,
+        http_url=req.httpUrl,
+        http_method=req.httpMethod.strip().upper(),
+        mcp_tool_name=req.mcpToolName,
+        auth_headers=req.authHeaders,
+        timeout_seconds=req.timeoutSeconds,
+    )
+    ctx = agent_tools.AgentExecutionContext(
+        user_id=req.testUserId,
+        knowledge_base_id=req.knowledgeBaseId,
+    )
+    res = await agent_tools.execute_tool_def(tool_def, req.arguments, ctx)
+    return {
+        "code": 0,
+        "message": "成功",
+        "data": {
+            "success": res.success,
+            "durationMs": res.duration_ms,
+            "summary": res.summary,
+            "output": res.output_text,
+        },
+    }
+
+
+@router.post("/agent/config/refresh", summary="主动触发 Agent 工具与技能缓存热刷新")
+async def agent_config_refresh() -> dict:
+    """管理员在后台增删改工具/技能后，Java 可主动通知 Python 立即刷新缓存（无需等 60 秒）。"""
+    try:
+        t_cnt, s_cnt = await agent_store.refresh_once()
+        return {
+            "code": 0,
+            "message": "成功",
+            "data": {"toolCount": t_cnt, "skillCount": s_cnt},
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("主动刷新 Agent 配置失败：%s", exc)
+        return {"code": 50201, "message": f"刷新失败：{exc}", "data": None}

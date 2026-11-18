@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from app.api import health, internal
 from app.clients.java_client import java_client
 from app.config import PROJECT_ROOT, settings
-from app.services import ai_config, ai_usage, prompt_store
+from app.services import agent_store, ai_config, ai_usage, prompt_store
 from app.services.embedding import EmbeddingCallError
 from app.services.json_utils import JsonExtractError
 from app.services.llm import LlmCallError
@@ -92,6 +92,12 @@ async def _warm_up_remote_config() -> None:
     else:
         logger.info("   提示词配置   : 管理端没配，全部回退 prompts/*.txt")
 
+    try:
+        await agent_store.refresh_once()
+    except Exception as exc:                            # noqa: BLE001
+        logger.warning("   首次拉取 Agent 工具与技能失败（不影响启动）：%s", exc)
+    logger.info("   Agent 工具箱 : %s", agent_store.describe())
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -116,10 +122,11 @@ async def lifespan(_: FastAPI):
     # 启动时探测一次 Java（只打日志，不阻塞启动 —— Java 没起也不能把本服务卡死）
     probe_task = asyncio.create_task(_probe_java())
 
-    # 远端配置（AI 模型 + 提示词）：先拉一次打日志，之后由后台协程每 60 秒刷新
+    # 远端配置（AI 模型 + 提示词 + Agent 工具与技能）：先拉一次打日志，之后由后台协程每 60 秒刷新
     config_warmup_task = asyncio.create_task(_warm_up_remote_config())
     config_task = asyncio.create_task(ai_config.refresh_loop())
     prompt_task = asyncio.create_task(prompt_store.refresh_loop())
+    agent_task = asyncio.create_task(agent_store.refresh_loop())
 
     # 轮询循环：本服务主动去 Java 领任务
     poller_task: asyncio.Task | None = None
@@ -135,12 +142,13 @@ async def lifespan(_: FastAPI):
     config_warmup_task.cancel()
     config_task.cancel()
     prompt_task.cancel()
+    agent_task.cancel()
     if poller_task is not None:
         poller_task.cancel()
         # 等它真正退出，再关 httpx 连接池 —— 否则可能在半路被抽掉 client
         with suppress(asyncio.CancelledError):
             await poller_task
-    for task in (probe_task, config_warmup_task, config_task, prompt_task):
+    for task in (probe_task, config_warmup_task, config_task, prompt_task, agent_task):
         with suppress(asyncio.CancelledError):
             await task
 
