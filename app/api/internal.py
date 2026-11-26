@@ -238,7 +238,7 @@ async def rag_chat_stream(req: RagChatRequest) -> StreamingResponse:
             yield _sse("error", {
                 "type": "error",
                 "code": 50202,
-                "message": f"检索失败（向量化不可用）：{exc}",
+                "message": "检索服务暂时不可用，请稍后重试",
             })
 
         except LlmCallError as exc:
@@ -249,15 +249,15 @@ async def rag_chat_stream(req: RagChatRequest) -> StreamingResponse:
             yield _sse("error", {
                 "type": "error",
                 "code": 50202,
-                "message": f"AI 回答中断：{exc}（已输出的部分可能不完整）",
+                "message": "AI 回答中断：服务暂时不可用，请稍后重试（已输出的部分可能不完整）",
             })
 
-        except Exception as exc:                     # noqa: BLE001
+        except Exception:                     # noqa: BLE001
             logger.exception("流式对话出现未预期错误")
             yield _sse("error", {
                 "type": "error",
                 "code": 50000,
-                "message": f"服务内部错误：{type(exc).__name__}",
+                "message": "服务处理失败，请稍后重试",
             })
 
     return StreamingResponse(
@@ -654,7 +654,7 @@ async def tool_url_extract(req: UrlExtractRequest) -> dict:
         return {"code": 40001, "message": str(exc), "data": None}
     except Exception as exc:
         logger.exception("网页提取失败: %s", exc)
-        return {"code": 50000, "message": f"网页提取失败: {exc}", "data": None}
+        return {"code": 50000, "message": "网页抓取失败，请确认链接可公开访问后重试", "data": None}
 
 
 # ---------- 面试邀约抽取 ----------

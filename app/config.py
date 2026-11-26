@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     # ---------- DashScope（LLM + 嵌入）----------
     dashscope_api_key: str = ""
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    chat_model: str = "deepseek-v4-flash"
+    chat_model: str = "qwen-plus"
     embedding_model: str = "qwen3.7-text-embedding"
     # 向量维度。0 表示不指定、用模型默认值。
     #
@@ -149,6 +149,13 @@ class Settings(BaseSettings):
     # ⚠️ 如果换成不支持 enable_thinking 参数的模型（报错里会带这个字段名），
     #    把它设成 true 即可恢复「不干预」的旧行为，不用改代码。
     extract_enable_thinking: bool = False
+
+    # ---------- 简历优化（AI 建议）----------
+    # 官方智库检索属于「增强项」：检索到就写进提示词，检索不到就按通用标准评。
+    # 它排在模型调用前面【串行】执行（向量化 + 检索 + 可能的重排），
+    # 一旦这条链路抖动，用户就要为一段可选内容多等好几秒。
+    # 超过这个时间就放弃本次增强，直接进模型 —— 宁可少一点参考，也别让首包更慢。
+    analyze_rag_timeout_seconds: float = 3.0
 
     # ---------- 邀约抽取（面试邀约 → 日程候选）----------
     # ⚠️ 【不要复用上面那组 extract_*】

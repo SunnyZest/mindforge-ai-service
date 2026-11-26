@@ -276,7 +276,7 @@ async def llm_call_error_handler(_: Request, exc: LlmCallError) -> JSONResponse:
     logger.error("调用大模型失败：%s", exc)
     return JSONResponse(
         status_code=502,
-        content={"code": 50202, "message": str(exc), "data": None},
+        content={"code": 50202, "message": "AI 服务暂时不可用，请稍后重试；若持续失败请联系管理员", "data": None},
     )
 
 
@@ -297,7 +297,7 @@ async def json_extract_error_handler(_: Request, exc: JsonExtractError) -> JSONR
         status_code=502,
         content={
             "code": 50201,
-            "message": "模型没有按约定返回结构化数据，请重试或检查提示词",
+            "message": "AI 返回结果格式异常，请重试",
             "data": None,
         },
     )
@@ -392,7 +392,7 @@ async def embedding_call_error_handler(_: Request, exc: EmbeddingCallError) -> J
         status_code=502,
         content={
             "code": 50202,
-            "message": f"向量化失败（检索用不了）：{exc}",
+            "message": "AI 检索服务暂时不可用，请稍后重试",
             "data": None,
         },
     )

@@ -6,6 +6,7 @@
   · 模型输出的清洗在 json_utils 里统一做
 """
 
+import asyncio
 import logging
 from typing import Any
 
@@ -255,12 +256,20 @@ async def _retrieve_resume_references(
         return ""
 
     try:
-        results, _ = await rag.search(
-            knowledge_base_id=knowledge_base_id,
-            query=query_text,
-            top_k=3,
-            min_score=settings.min_relevance_score,
+        results, _ = await asyncio.wait_for(
+            rag.search(
+                knowledge_base_id=knowledge_base_id,
+                query=query_text,
+                top_k=3,
+                min_score=settings.min_relevance_score,
+            ),
+            timeout=settings.analyze_rag_timeout_seconds,
         )
+    except asyncio.TimeoutError:
+        # 智库检索是增强项，不能因为它把整次优化拖慢
+        logger.warning("简历分析检索官方智库超时（>%.1fs），降级为常规分析（kb=%s）",
+                       settings.analyze_rag_timeout_seconds, knowledge_base_id)
+        return ""
     except Exception as exc:  # noqa: BLE001
         logger.warning("简历分析检索官方智库失败，降级为常规分析（kb=%s）：%s", knowledge_base_id, exc)
         return ""
