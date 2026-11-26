@@ -265,7 +265,7 @@ async def _retrieve_resume_references(
             ),
             timeout=settings.analyze_rag_timeout_seconds,
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         # 智库检索是增强项，不能因为它把整次优化拖慢
         logger.warning("简历分析检索官方智库超时（>%.1fs），降级为常规分析（kb=%s）",
                        settings.analyze_rag_timeout_seconds, knowledge_base_id)
