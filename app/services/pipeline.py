@@ -4,7 +4,7 @@
 它只关心「处理这一个文档」，完全不关心任务是从哪来的。
 
   现在：轮询循环调用它
-  将来：换成消息队列，只改「怎么拿到任务」，这个文件一个字不动
+  以后若换成消息队列：只改「怎么拿到任务」，这个文件一个字不动
 
 所以别在这里写任何「怎么获取任务」的逻辑。
 """
@@ -46,7 +46,8 @@ async def process_document(task: dict) -> bool:
 
     try:
         # ---------- ① 下载 ----------
-        # Java 给的是 OSS 的预签名 URL，所以本服务不需要配任何 OSS 密钥。
+        # Java 给的是可直接下载的 URL（OSS 预签名 URL，或 LOCAL 存储的
+        # HMAC 签名直链），所以本服务不需要配任何存储密钥。
         content = await download_bytes(task["downloadUrl"])
         logger.info("  ① 下载完成：%d 字节", len(content))
 

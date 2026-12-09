@@ -82,6 +82,7 @@ select = [
 python_version = "3.12"
 ignore_missing_imports = true
 warn_unused_configs = true
-# P0 阶段只报告、不阻断：当前有 41 条历史类型问题（主要在 services/interview.py、chat.py），
+# P0 阶段只报告、不阻断：当前仍有历史类型问题（主要在 services/interview.py、chat.py），
+# 具体条数以 `uv run mypy app` 的实时输出为准，不在这里写死数字；
 # 清零后再把 CI 里的 continue-on-error 去掉。
 

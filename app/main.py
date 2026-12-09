@@ -318,6 +318,7 @@ _FILE_UNREADABLE_CODE = 42201
 @app.exception_handler(UnsupportedFileTypeError)
 async def unsupported_file_type_handler(_: Request, exc: UnsupportedFileTypeError) -> JSONResponse:
     logger.warning("文件类型不支持：%s", exc)
+    # 这条是「用户给错了文件类型」，文案是我们自己写的，可以安全展示
     return JSONResponse(
         status_code=422,
         content={"code": _FILE_UNREADABLE_CODE, "message": str(exc), "data": None},
@@ -327,9 +328,13 @@ async def unsupported_file_type_handler(_: Request, exc: UnsupportedFileTypeErro
 @app.exception_handler(ParseError)
 async def parse_error_handler(_: Request, exc: ParseError) -> JSONResponse:
     logger.warning("文件解析失败：%s", exc)
+    # ⚠️ ParseError 的 message 里可能拼了底层库的异常（如 pdfium / python-docx 的原文），
+    #    其中可能带文件路径或内部实现细节。只把「面向用户的那半句」返回，
+    #    完整信息留在日志里（上面那行 warning 已经打了）。
+    safe = str(exc).split(": ", 1)[0].strip() or "文件解析失败"
     return JSONResponse(
         status_code=422,
-        content={"code": _FILE_UNREADABLE_CODE, "message": str(exc), "data": None},
+        content={"code": _FILE_UNREADABLE_CODE, "message": safe, "data": None},
     )
 
 

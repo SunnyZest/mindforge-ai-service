@@ -1,15 +1,15 @@
-# MindForge AI Service（心铸智聘 AI 引擎）
+# MindForge AI Service（心铸智聘 AI 服务）
 
 <p align="center">
-  <strong>基于 FastAPI + ChromaDB + Hybrid RAG 的企业级大模型智能体编排与高性能推理计算引擎</strong>
+  <strong>基于 FastAPI + ChromaDB + DashScope 的无状态 AI 服务（文档解析、混合检索与 Agent 工具调度）</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" />
-  <img src="https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/FastAPI-0.142+-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/ChromaDB-1.5+-FF6F61?style=flat-square" alt="ChromaDB" />
   <img src="https://img.shields.io/badge/DashScope-Compatible-FF6A00?style=flat-square" alt="DashScope" />
-  <img src="https://img.shields.io/badge/PyTest-8.3+-0A9EDC?style=flat-square&logo=pytest" alt="PyTest" />
+  <img src="https://img.shields.io/badge/PyTest-8.3.5-0A9EDC?style=flat-square&logo=pytest" alt="PyTest" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
 </p>
 
@@ -18,91 +18,90 @@
 ## 目录
 
 - [项目介绍](#项目介绍)
-- [架构设计与拓扑](#架构设计与拓扑)
-- [核心算法与功能特性](#核心算法与功能特性)
+- [架构设计与取舍](#架构设计与取舍)
+- [核心功能与实现细节](#核心功能与实现细节)
 - [技术选型](#技术选型)
 - [项目结构](#项目结构)
 - [快速开始与本地运行](#快速开始与本地运行)
 - [自动化测试](#自动化测试)
-- [官方说明与文档规范](#官方说明与文档规范)
+- [接口文档与错误码规范](#接口文档与错误码规范)
 - [许可证](#许可证)
 
 ---
 
 ## 项目介绍
 
-**MindForge AI Service** 是 MindForge AI（心铸智聘）系统的核心算法与推理中枢，提供高并发、无状态、多模态的专业计算服务。
+**MindForge AI Service** 是 MindForge AI（心铸智聘）的 Python 计算服务，负责与大模型、向量库及文档解析相关的全部无状态逻辑，通过内部令牌 `X-Service-Token` 与 Java 业务后端协同。
 
-### 为什么做这个项目？
-通用大语言模型直接应用于招聘匹配与职业咨询场景时，往往面临显著的专业瓶颈：
-- **领域幻觉与严肃事实失真**：通用模型缺少事实证据的严密锚定机制，容易凭空捏造经历或过度美化，破坏招聘评估的真实性与严肃性。
-- **复杂异构排版抽取困难**：PDF 双栏排版、DOCX 嵌套表格、图片扫描件等格式杂乱，传统提取极易造成信息错位或丢字段。
-- **长文本检索与相关度衰减**：单纯使用通用向量相似度容易召回不相关噪音，缺少关键词精准匹配与深度语义重排机制，难以支撑专业技术智库的高精度问答。
-- **智能体推演延迟高**：多轮 Agent 工具调用过程耗时较长，若直接一次性返回，用户首字等待时间过长。
-
-### 核心定位
-本服务与 Java 业务中枢紧密配合，专注于解决多源异构文档解析、混合检索增强（Hybrid RAG）、智能体多轮工具循环编排、真流式（True Streaming）零延迟推流以及人岗精准匹配推演。
+核心职责：
+- **多格式文档解析与切块**：提取 PDF、DOCX、网页及图片文本并做切片入库。
+- **混合检索（Hybrid RAG）**：Dense 向量检索 + BM25 稀疏检索双路召回，RRF 融合与可选 DashScope Rerank 精排。
+- **Agent 工具循环与流式输出**：支持动态工具装配、渐进式 Skill 加载与 SSE 逐 token 转发。
+- **人岗匹配与面试评测**：简历结构化抽取、JD 契合度分析、模拟面试出题与五维复盘评分。
 
 ---
 
-## 架构设计与拓扑
-
-系统在微服务层面上保持严格的职责边界，业务控制与算法推理深度解耦：
+## 架构设计与取舍
 
 ```text
 ┌────────────────────────────────────────────────────────┐
-│               Java 业务与调度中枢 (MindForge AI)         │
-│         持有数据库 / 用户权限 / 业务流程 / OSS 签名凭证        │
+│               Java 业务后端 (mindforge-ai)              │
+│         持有 MySQL / RBAC 鉴权 / 文件存储与签名链接       │
 └───────────────────────────┬────────────────────────────┘
                             │
-               X-Service-Token 安全服务间令牌
-               (REST 同步调用 / SSE 实时推流 / 异步任务认领)
+               X-Service-Token 内部服务令牌
+               (REST 同步调用 / SSE 推流 / 异步任务认领)
                             │
 ┌───────────────────────────▼────────────────────────────┐
-│          AI 推理引擎 (MindForge AI Service)             │
-│                 FastAPI 异步微服务                      │
+│          Python AI 服务 (mindforge-ai-service)          │
+│                   FastAPI ASGI 服务                     │
 │                                                        │
-│  ├── 异步任务 Poller ──► 主动向 Java 认领待处理文档任务     │
-│  ├── 文档处理引擎   ──► 多源解析 / 智能分块 / 文本向量化     │
-│  ├── 混合检索 RAG    ──► Dense 召回 + BM25 + Rerank 重排│
-│  └── Agent 编排      ──► 工具循环调用 + 真流式推流输出     │
+│  ├── Poller        ──► 定时向 Java 认领待处理文档任务    │
+│  ├── Parser/Split  ──► 多格式解析 / 重叠分块 / 向量化    │
+│  ├── Hybrid RAG    ──► Chroma + BM25 + RRF / Rerank    │
+│  └── Agent         ──► Function Calling 循环 + SSE     │
 └──────────────┬──────────────────────────┬──────────────┘
                │                          │
-        本地磁盘目录挂载            阿里云百炼 DashScope / Qwen
-┌──────────────▼──────────────┐    (对话生成 / 向量嵌入 / 语义重排)
+         本地持久化目录              阿里云百炼 DashScope API
+┌──────────────▼──────────────┐    (对话 / Embedding / text-rerank)
 │      Chroma 向量数据库       │
-│  (支持元数据隔离与持久化存储)  │
+│  (单 collection 元数据过滤)  │
 └─────────────────────────────┘
 ```
 
-### 核心设计原则
-1. **计算无状态，数据不落锁**：本服务不直连 MySQL 业务库、不存储用户主档案，所有输入文件均通过 Java 端生成的临时受限预签名 URL 读取，计算结果结构化回传 Java 端统一持久化。
-2. **Pull 模式主动任务认领**：文档入库采用后台轮询主动拉取模式（基于数据库行级悲观排他锁），天然实现负载背压控制。
+### 设计取舍与代价
+
+1. **无状态计算 + Pull 模式任务轮询（`worker/poller.py`）**
+   - **为什么这么做**：Python 不直连业务库也不持存储密钥，文件读取通过 Java 下发的临时签名 URL。文档入库采用 Python 主动每 5 秒轮询 Java（每次最多领 10 篇、串行处理），当 Java 与 Python 分处容器/VM 或 NAT 两侧时，由 Python 发起请求天然可达，省去反向端口转发配置；串行处理也能防止并发打爆 Embedding API 限流。
+   - **代价**：文档入库存在最高 5 秒的认领延迟，且单协程串行吞吐有限；后续如需提升吞吐，可改为多协程或接入消息队列（受限于上游 Embedding QPS 配额）。
+
+2. **ChromaDB 单 Collection + 元数据过滤**
+   - **为什么这么做**：所有知识库向量存放在同一个 Chroma collection 中，检索时通过 `where={"knowledge_base_id": ...}` 过滤，避免为每个用户/知识库频繁创建和句柄管理大量独立 collection。`vector_store.query()` 强制要求传入非空 `knowledge_base_id`，缺失直接抛异常；资源归属权由上游 Java 在调用前校验。
+   - **代价**：Python 侧依赖 Java 传对 `knowledge_base_id`，一旦上游传错会跨库召回；此外 Chroma collection 首次写入时会隐式锁定向量维度，运行中更换同维度但不同空间的 Embedding 模型不会自动报错，为此在数据目录维护了 `embedding_info.json` 做运行时模型与维度一致性校验。
 
 ---
 
-## 核心算法与功能特性
+## 核心功能与实现细节
 
-### 1. 多模态与异构文档智能抽取
-- **高保真多源文档解析**：集成 `pdfplumber`、`pypdf`、`python-docx`、`trafilatura` 及离线 `RapidOCR`，全面支持 PDF、Word、富文本、图片及网页正文的高精度清洗与提取。
-- **事实基准原则（“只抽不推”）**：结构化抽取严格基于原文证据，每一个抽取字段均附带 `evidence`（原文出处片段），支持上游执行严格的子串校验，严防大模型幻觉编造。
-- **时空要素智能解析**：精准提取面试邀约中的时间、轮次、形式、地点等关键要素，自动完成 UTC+8 规范化时区换算与日期对齐。
+### 1. 多源文档解析与事实约束
+- **解析链路**：集成 `pdfplumber`、`pypdf`、`python-docx`、`trafilatura` 与离线 `RapidOCR`（`rapidocr-onnxruntime`），覆盖 PDF、Word、网页正文与扫描图片。
+- **原文锚定**：简历结构化抽取要求每个抽取字段附带 `evidence` 原文片段，供上游做子串校验，降低模型编造概率；同时通过 `json_utils` 处理模型偶发的非标准 JSON 输出。
+- **代价**：Prompt 体积与解析耗时会有所增加；部分复杂双栏 PDF 仍可能出现段落顺序错位。
 
-### 2. 双轨混合检索增强架构（Hybrid RAG）
-- **混合检索模型（Dense + BM25）**：结合稠密向量语义嵌入与 BM25 稀疏关键词逆文档频率检索，既保障语义泛化能力，又保证专业术语、技术名词的精准召回。
-- **语义交叉重排（Cross-Encoder Rerank）**：引入深度重排算法对初筛候选切片进行二次打分，有效解决长上下文中的“迷失在中间（Lost in the Middle）”难题。
-- **公私双轨知识库隔离**：在同一向量空间内基于 `knowledge_base_id` 元数据实现严密空间隔离，支持官方公共智库与个人私有文档的跨库联合召回。
+### 2. 混合检索（Chroma + BM25 + RRF / DashScope Rerank）
+- **为什么用双路**：纯向量检索擅长语义同义关联，但对类名、版本号、专有名词（如 `ConcurrentHashMap`、`Spring Boot 3.5`）不敏感；因此叠加稀疏检索做精确词面命中。
+- **BM25 实现**：使用 `jieba.lcut_for_search` 分词 + `rank-bm25` 的 `BM25Okapi`，并自定义 `LuceneBM25` 平滑 IDF 公式 `ln(1 + (N - n + 0.5) / (n + 0.5))`，解决经典公式在小语料下算出负 IDF 的问题。索引按排序后的 `kb_ids` 懒加载在内存中，并通过 `vector_store` 变更订阅自动失效。
+  - *取舍*：用进程内缓存代替独立部署 Elasticsearch，省去一台中间件的内存与运维成本；*代价*是服务重启后首次查询需从 Chroma 拉取切片重建内存索引，且内存占用随知识库规模增长。
+- **融合与重排**：两路并发召回后默认用 RRF（Reciprocal Rank Fusion，`k=60`）做无量纲融合，避免硬调向量余弦分与 BM25 无界分的权重。开启精排时，调用阿里云百炼 DashScope 原生 `text-rerank` REST 接口（如 `gte-rerank`）对初筛候选重排。
+  - *为什么用 API 不用本地模型*：避免在 4 核 4G 服务器上常驻本地 Cross-Encoder 模型占用内存；*代价*是受外部接口延迟与可用性影响，当未配置或超时失败时自动降级回 RRF 排序，并在响应中标记 `reranked=false`。
 
-### 3. 智能体工具循环与真流式推流（Agent & True Streaming）
-- **函数调用（Function Calling）编排**：内置完善的智能体工具循环，支持大模型在推理过程中自主调度知识库检索、岗位比对、薪酬测算等工具。
-- **毫秒级真流式输出**：严格区分工具执行阶段与最终生成阶段。当 Agent 结束工具调用进入最终回复时，立即以 `stream=True` 原生流式向客户端逐字推流，首字响应时间（TTFT）缩减至 0.5s 以内。
+### 3. Agent 工具循环与 SSE 流式输出
+- **动态工具与渐进式 Skill**：支持装配 `BUILTIN`、`HTTP_API` 与 `MCP_HTTP` 工具；首轮系统提示词只注入可用 Skill 的名称与摘要，模型命中意图后再通过 `load_skill` 拉取完整 SOP，控制首轮 Token 开销。
+- **防死循环熔断**：单次对话最多执行 `MAX_AGENT_STEPS = 5` 轮工具调用，拦截相同参数的重复调用；触及上限时强制切入无工具总结回复。
+- **流式输出策略**：工具调用阶段仅推送 `tool_call` / `tool_result` 状态事件，不输出正文；进入最终回复阶段后以 `stream=True` 直接把模型增量通过 SSE 逐 token 转发。首字时间取决于模型端响应与前置工具调用轮数，未做专门的基准压测。
 
-### 4. 人岗深度语义匹配与能力评测模型
-- **多维人岗匹配推演**：解构职位 JD 与简历履历之间的深层语义映射，输出技术契合度、经验相关性、综合评分与关键短板（Gap）清单。
-- **标准化面试评测五维雷达**：从技术深度、工程规范、问题解决、沟通表达与岗位契合五大维度建立标准化量化模型，输出结构化复盘建议。
-
-### 5. 双层动态配置与热更新体系
-- **配置优先级热感知**：支持管理端动态下发配置优先生效，本地 `.env` 与静态提示词模板优雅兜底，运行时 60s 周期性热刷新生效，无需重启服务进程。
+### 4. 配置热更新
+- 优先使用 Java 管理端下发的运行时配置与 Prompt，本地 `.env` 与 `prompts/` 作为兜底，后台每 60 秒轮询刷新，无需重启进程。*代价*：后台修改配置后最多有 60 秒生效延迟。
 
 ---
 
@@ -110,13 +109,13 @@
 
 | 类别 | 选用技术 | 说明 |
 | :--- | :--- | :--- |
-| **开发语言与运行时** | Python 3.12+ | 现代化高性能 Python 运行时 |
-| **Web 框架** | FastAPI 0.115+ / Uvicorn | 异步高性能 ASGI 微服务框架，支持原生高效 SSE 推流 |
-| **向量数据库** | ChromaDB 1.5+ | 轻量化本地持久化向量存储与相似度检索 |
-| **混合检索与精排** | BM25 / Cross-Encoder Rerank | 稀疏关键词逆向匹配与交叉语义重排 |
-| **文档与 OCR 处理** | pdfplumber / python-docx / RapidOCR | 多源异构文档解析与离线图像文字识别 |
-| **模型接入体系** | DashScope / OpenAI Compatible | 阿里云通义千问系列多模态大模型接入 |
-| **包与环境管理** | uv | 极速现代 Python 包管理与环境隔离工具 |
+| **语言与运行时** | Python `3.12+` | 使用 `uv` 管理虚拟环境与依赖 |
+| **Web 框架** | FastAPI `0.142+` / Uvicorn `0.54+` | 异步 ASGI 服务与原生 SSE 推流 |
+| **向量数据库** | ChromaDB `1.5+` | 本地持久化 HNSW 向量存储 |
+| **稀疏检索** | `rank-bm25` + `jieba` | 内存倒排索引与中文细粒度分词 |
+| **文档与 OCR** | `pdfplumber` / `pypdf` / `python-docx` / `RapidOCR` / `trafilatura` | 异构文档文本提取与离线 OCR |
+| **模型接入** | `openai` SDK + `httpx` | DashScope OpenAI 兼容接口与原生 `text-rerank` REST API |
+| **质量工具** | `pytest 8.3.5` / `ruff` / `mypy` | 单元测试、静态 lint 与类型检查 |
 
 ---
 
@@ -125,88 +124,90 @@
 ```text
 mindforge-ai-service/
 ├── app/
-│   ├── api/                     # 接口路由层（health 健康探测 / internal 内部算法接口）
-│   ├── clients/                 # 反向调用 Java 业务中枢的 HTTP 客户端
-│   ├── config.py                # pydantic-settings 全局动态配置声明
-│   ├── main.py                  # FastAPI 主应用入口、全局异常处理器与统一响应信封
-│   ├── services/                # 核心算法与领域服务实现
-│   │   ├── agent.py             # 智能体工具循环编排与真流式推流
-│   │   ├── parser/              # PDF / DOCX / OCR / Web 多源异构文档解析器
-│   │   ├── splitter.py          # 文本分块与滑动重叠切片策略
-│   │   ├── rag.py               # 混合检索 RAG 流程编排与来源溯源
-│   │   ├── rerank.py            # 语义交叉重排模型接入与降级
-│   │   ├── resume.py            # 简历结构化抽取与人岗匹配算法
-│   │   ├── interview.py         # 模拟面试生成与五维雷达评测
-│   │   └── invitation.py        # 面试邀约精准时空抽取
-│   └── worker/                  # 后台异步文档认领与入库 Poller
-├── prompts/                     # 生产级提示词模板库
-├── tests/                       # 单元测试与端到端回归测试集
-├── pyproject.toml               # uv 依赖清单与项目配置
-└── README.md                    # 官方总览文档
+│   ├── api/                     # 路由层（health 健康检查 / internal 内部算法接口）
+│   ├── clients/                 # 反向调用 Java 后端的 HTTP 客户端
+│   ├── config.py                # pydantic-settings 配置声明
+│   ├── main.py                  # FastAPI 入口与全局异常处理（ParseError 等脱敏返回）
+│   ├── services/                # 核心领域与计算服务
+│   │   ├── agent.py             # Agent 工具循环、MCP/HTTP 工具调度与 SSE 推流
+│   │   ├── bm25_store.py        # jieba + LuceneBM25 内存索引与缓存失效
+│   │   ├── vector_store.py      # ChromaDB 封装与 embedding_info 维度校验
+│   │   ├── rag.py               # 双路并发召回 + RRF 融合 + 重排降级
+│   │   ├── rerank.py            # DashScope 原生 text-rerank 接口封装
+│   │   ├── parser.py            # PDF / DOCX / OCR / 网页解析
+│   │   ├── splitter.py          # 文本重叠切片
+│   │   ├── pipeline.py          # 单文档入库流水线（下载 → 解析 → 切块 → 向量化）
+│   │   ├── resume.py            # 简历结构化抽取（含 evidence）与改写
+│   │   ├── interview.py         # 模拟面试出题与五维评估
+│   │   └── invitation.py        # 面试邀约时间地点抽取
+│   └── worker/                  # 后台定时任务认领与孤儿向量清理 Poller
+├── prompts/                     # 本地兜底提示词模板
+├── tests/                       # 单元测试（tests/unit）与端到端测试（e2e marker）
+├── pyproject.toml               # uv 依赖与 ruff / mypy / pytest 配置
+└── README.md
 ```
 
 ---
 
 ## 快速开始与本地运行
 
-### 1. 前置环境要求
-- **Python**: 3.12+
-- **包管理器**: [uv](https://github.com/astral-sh/uv)（推荐极速安装）
-- **Java 后端服务**: 已运行在 `http://localhost:8080/api`
+### 1. 前置要求
+- **Python**: `3.12+`
+- **包管理器**: [uv](https://github.com/astral-sh/uv)
+- **Java 后端**: 已运行在 `http://localhost:8080/api`
 
-### 2. 本地虚拟环境配置
+### 2. 环境配置
 ```bash
-# 1. 克隆代码并进入目录
 git clone https://github.com/SunnyZest/mindforge-ai-service.git
 cd mindforge-ai-service
 
-# 2. 使用 uv 创建 Python 3.12 虚拟环境并同步全量依赖
 uv venv --python 3.12
 uv sync
 
-# 3. 复制并编辑环境变量
 cp .env.example .env
 ```
 
-在 `.env` 中配置三项核心参数：
+在 `.env` 中配置核心参数：
 ```env
-JAVA_BASE_URL=http://localhost:8080/api      # 指向 Java 后端（必须带 /api 前缀）
-JAVA_SERVICE_TOKEN=your-internal-token       # 必须与 Java 侧 mindforge.internal.service-token 一致
-DASHSCOPE_API_KEY=sk-...                     # 阿里云百炼大模型访问密钥
+JAVA_BASE_URL=http://localhost:8080/api      # 必须带 /api 前缀
+JAVA_SERVICE_TOKEN=your-internal-token       # 与 Java 侧 mindforge.internal.service-token 一致
+DASHSCOPE_API_KEY=sk-...                     # 阿里云百炼 API Key
 ```
 
-### 3. 启动服务
+### 3. 启动与检查
 ```bash
-# 启动 FastAPI 开发服务（默认端口 :8000）
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### 4. 服务健康检查
 ```bash
 curl http://localhost:8000/health
-# 返回: {"status":"ok","service":"mindforge-ai-service","pollerEnabled":true,"pollIntervalSeconds":5}
+# {"status":"ok","service":"mindforge-ai-service","pollerEnabled":true,"pollIntervalSeconds":5}
 ```
-启动后可在浏览器打开 `http://localhost:8000/docs` 查看交互式 OpenAPI (Swagger) 接口调试页面。
 
 ---
 
 ## 自动化测试
 
-服务配置了完备的自动化单元测试集，全面覆盖文档解析器、文本切片、BM25 混合检索、结构化 JSON 容错解析、SSRF 防御拦截与 Agent 工具调用链路：
-
 ```bash
-# 执行全量单元测试套件（280+ 测试用例全部通过，不消耗外部 Token）
-pytest tests/unit -v
+# 运行单元测试（不依赖外部大模型与 Java 服务，已通过 279 passed, 2 skipped）
+uv run pytest tests/unit -v
+
+# 代码规范检查
+uv run ruff check .
+```
+
+需要真实联调四端服务时，可显式运行带 `e2e` 标记的测试（会消耗真实 Token）：
+```bash
+uv run pytest -m e2e -v
 ```
 
 ---
 
 ## 接口文档与错误码规范
 
-AI 服务基于 FastAPI 原生 OpenAPI 架构，提供高透明度的交互式文档与统一错误响应：
-- **交互式文档（Swagger UI）**：启动后访问 `http://localhost:8000/docs`
-- **ReDoc 离线规范文档**：访问 `http://localhost:8000/redoc`
-- **契约协同**：服务抛出的异常状态码与错误代码与 Java 后端 `ErrorCode.java` 严格一致（如 42201 对应文档解析不支持，50201 对应推理异常，50401 对应调用超时），便于调用方精准归因。
+- **Swagger UI**：`http://localhost:8000/docs`
+- **ReDoc**：`http://localhost:8000/redoc`
+- **错误码对齐**：异常状态码与 Java 后端 `ErrorCode.java` 保持一致（如 `42201` 文档不可读/类型不支持、`50201` AI 服务内部异常、`50401` 调用超时）；底层解析异常信息仅记录在服务日志中，不直接透传给前端。
 
 ---
 

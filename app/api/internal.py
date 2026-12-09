@@ -871,4 +871,6 @@ async def agent_config_refresh() -> dict:
         }
     except Exception as exc:  # noqa: BLE001
         logger.warning("主动刷新 Agent 配置失败：%s", exc)
-        return {"code": 50201, "message": f"刷新失败：{exc}", "data": None}
+        # ⚠️ 不回显异常原文：这里的异常多半来自「拉 Java 配置」的 HTTP 调用，
+        #    str(exc) 里会带内网地址、端口、甚至请求头。完整堆栈在日志里。
+        return {"code": 50201, "message": "刷新失败，请稍后重试；若持续失败请联系管理员", "data": None}
