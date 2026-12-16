@@ -181,6 +181,13 @@ class Settings(BaseSettings):
     #    又不会把一个已经跑了 5 分钟的超时再拖 5 分钟。
     llm_max_retries: int = 1
 
+    # 非流式模型调用（含重试）的总墙钟上限，必须严格小于 Java 的 660s 读超时。
+    # ⚠️ 单靠「单次超时 × (1 + 重试)」不可靠：SDK 的 timeout 约束的是单次请求，
+    #    实测出现过单次 726s 才返回的情况（2026-12-16 JOBS_PARSE），
+    #    远超 300×2=600s 的预算，最终 Java 先超时、Python 才成功。
+    #    这里再加一层总上限兜底：到点一定抛错返回，让 Java 拿到可读的失败文案。
+    llm_total_timeout_seconds: int = 420
+
     # ---------- 本服务 ----------
     service_port: int = 8000
 

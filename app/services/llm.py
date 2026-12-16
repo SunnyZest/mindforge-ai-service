@@ -3,6 +3,7 @@
 和 embedding.py 一样，用 openai SDK 调 DashScope 的 OpenAI 兼容接口。
 """
 
+import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -99,6 +100,13 @@ class LlmService:
         final_max_tokens = max_tokens or config.max_tokens or settings.chat_max_tokens
         return final_temperature, final_max_tokens
 
+    @staticmethod
+    def _total_timeout(timeout: float | None) -> float:
+        """含重试的总墙钟预算：必须早于 Java 的 660s 读超时返回。"""
+        per_attempt = float(timeout) if timeout is not None else _TIMEOUT_SECONDS
+        worst = per_attempt * (1 + settings.llm_max_retries)
+        return min(worst, float(settings.llm_total_timeout_seconds))
+
     async def chat(
         self,
         messages: list[dict],
@@ -143,15 +151,25 @@ class LlmService:
         final_temperature, final_max_tokens = self._resolve(config, temperature, max_tokens)
         started = time.monotonic()
 
+        budget = self._total_timeout(timeout)
         try:
-            resp = await self._client().chat.completions.create(
-                model=config.model,
-                messages=messages,
-                temperature=final_temperature,
-                max_tokens=final_max_tokens,
-                timeout=timeout,
-                extra_body=_thinking_body(enable_thinking),
+            resp = await asyncio.wait_for(
+                self._client().chat.completions.create(
+                    model=config.model,
+                    messages=messages,
+                    temperature=final_temperature,
+                    max_tokens=final_max_tokens,
+                    timeout=timeout,
+                    extra_body=_thinking_body(enable_thinking),
+                ),
+                timeout=budget,
             )
+        except TimeoutError as exc:
+            _report(scene, user_id, config, started, status=ai_usage.FAILED,
+                    error=f"超过总耗时上限 {budget:.0f}s")
+            raise LlmCallError(
+                f"对话模型生成超时（总耗时超过 {budget:.0f} 秒上限）"
+            ) from exc
         except Exception as exc:                     # noqa: BLE001
             _report(scene, user_id, config, started, status=ai_usage.FAILED,
                     error=f"{type(exc).__name__}: {exc}")
@@ -328,8 +346,18 @@ class LlmService:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = tool_choice
 
+        budget = self._total_timeout(timeout)
         try:
-            resp = await self._client().chat.completions.create(**kwargs)
+            resp = await asyncio.wait_for(
+                self._client().chat.completions.create(**kwargs),
+                timeout=budget,
+            )
+        except TimeoutError as exc:
+            _report(scene, user_id, config, started, status=ai_usage.FAILED,
+                    error=f"超过总耗时上限 {budget:.0f}s")
+            raise LlmCallError(
+                f"Agent 模型生成超时（总耗时超过 {budget:.0f} 秒上限）"
+            ) from exc
         except Exception as exc:                     # noqa: BLE001
             _report(scene, user_id, config, started, status=ai_usage.FAILED,
                     error=f"{type(exc).__name__}: {exc}")
