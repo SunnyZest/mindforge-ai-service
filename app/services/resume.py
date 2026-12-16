@@ -75,7 +75,7 @@ async def parse_resume(text: str, *, target_position: str | None = None) -> dict
     )
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_EXTRACT_TEMPERATURE,
         # ⚠️ 必须显式指定：不传的话会落到 chat_max_tokens(2000)，
         #    而这里要吐一整个简历 JSON，很容易被截断成不合法的 JSON。
@@ -362,11 +362,11 @@ async def analyze_resume(
             "【官方智库行业标杆与技术要点参考】\n"
             "（以下是从平台官方智库中检索到的与该岗位/技术栈相关的行业标准与高频考察点，"
             "请在提出改进建议时参考其中的专业技术深度与表达标准，但严禁替候选人编造未曾做过的事实）：\n"
-            f"{ref_text}\n"
+            f"{prompt.isolate_untrusted(ref_text, 'references')}\n"
         )
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_EXTRACT_TEMPERATURE,
         max_tokens=settings.extract_max_tokens,
         timeout=settings.extract_timeout_seconds,

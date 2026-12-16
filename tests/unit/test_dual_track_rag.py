@@ -50,7 +50,7 @@ async def test_interview_generate_injects_official_kb_references(monkeypatch):
         )
 
     async def fake_llm_chat(messages, **kwargs):
-        captured_prompts.append(messages[0]["content"])
+        captured_prompts.append("".join(m.get("content") or "" for m in messages))
         return json.dumps({
             "questions": [
                 {
@@ -136,7 +136,7 @@ async def test_resume_analyze_injects_official_kb_references(monkeypatch):
         )
 
     async def fake_llm_chat(messages, **kwargs):
-        captured_prompts.append(messages[0]["content"])
+        captured_prompts.append("".join(m.get("content") or "" for m in messages))
         return json.dumps({
             "overallScore": 78,
             "summary": "项目经历缺乏量化指标",

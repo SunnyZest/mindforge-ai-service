@@ -61,7 +61,7 @@ async def parse_job(text: str) -> dict[str, Any]:
     system_prompt = prompt.render("job_parse", job_text=cleaned)
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_EXTRACT_TEMPERATURE,
         # ⚠️ 必须显式指定：不传会落到 chat_max_tokens(2000)，
         #    职责列表 + 技能列表很容易被截断成不合法的 JSON。

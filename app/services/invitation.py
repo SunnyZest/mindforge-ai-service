@@ -122,7 +122,7 @@ async def extract_invitation(
     )
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_TEMPERATURE,
         # ⚠️ 必须显式传：不传会落到 chat_max_tokens(2000)，虽然也够，但超时会落到
         #    客户端默认的 120 秒 —— 那是给对话定的，邀约用不着等那么久。

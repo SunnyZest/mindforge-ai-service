@@ -127,7 +127,11 @@ def test_render_uses_remote_prompt_when_configured(monkeypatch):
 
     rendered = prompt.render("rag_chat", context="【片段】")
 
-    assert rendered == "这是管理端配的模板，资料：【片段】"
+    assert "这是管理端配的模板" in rendered
+    assert "【片段】" in rendered
+    # 不可信内容必须被随机标签隔离，并前置安全规则
+    assert "<untrusted_data_" in rendered
+    assert "不可信内容安全规则" in rendered
 
 
 def test_render_falls_back_to_file_when_not_configured():

@@ -226,7 +226,8 @@ def test_report_prompt_tells_model_not_to_give_overall_score():
         asyncio.run(interview.build_report(
             items=_ITEMS, interview_type="TECHNICAL", job_title=None))
 
-    sent = mock_chat.await_args.args[0][0]["content"]
+    messages = mock_chat.await_args.args[0]
+    sent = "\n".join(m.get("content") or "" for m in messages)
     assert "overallScore 不用你给" in sent
     assert "engineeringScore" in sent
     assert "「（未指定）」时必须返回 null" in sent

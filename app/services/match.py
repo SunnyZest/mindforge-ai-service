@@ -106,7 +106,7 @@ async def match_resume(resume_text: str, job_text: str) -> dict[str, Any]:
     )
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_EXTRACT_TEMPERATURE,
         max_tokens=settings.extract_max_tokens,
         timeout=settings.extract_timeout_seconds,

@@ -167,11 +167,11 @@ async def generate_questions(
             "【官方智库高频真题与考核标准参考】\n"
             "（以下是从平台官方智库中检索到的与该岗位/候选人技术栈高度相关的面经真题与考察标准。"
             "请在紧密贴合候选人简历与目标岗位 JD 的前提下，参考其中的深水区追问角度与评分要点来设计题目及 expectedPoints）：\n"
-            f"{ref_text}\n"
+            f"{prompt.isolate_untrusted(ref_text, 'references')}\n"
         )
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_EXTRACT_TEMPERATURE,
         max_tokens=settings.extract_max_tokens,
         timeout=settings.extract_timeout_seconds,
@@ -263,7 +263,7 @@ async def analyze_answer(
     )
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_EXTRACT_TEMPERATURE,
         max_tokens=settings.extract_max_tokens,
         timeout=settings.extract_timeout_seconds,
@@ -354,7 +354,7 @@ async def build_report(
     )
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_EXTRACT_TEMPERATURE,
         max_tokens=settings.extract_max_tokens,
         timeout=settings.extract_timeout_seconds,

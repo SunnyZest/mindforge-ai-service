@@ -76,7 +76,7 @@ async def estimate(
     )
 
     raw = await llm_service.chat(
-        [{"role": "system", "content": system_prompt}],
+        prompt.as_task_messages(system_prompt),
         temperature=_TEMPERATURE,
         max_tokens=_MAX_TOKENS,
         timeout=settings.extract_timeout_seconds,
