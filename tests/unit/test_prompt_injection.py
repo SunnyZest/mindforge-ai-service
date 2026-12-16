@@ -122,3 +122,38 @@ def test_official_references_are_isolated_in_interview_prompt(monkeypatch):
     user_content = captured["messages"][1]["content"]
     assert "<untrusted_references_" in user_content
     assert "不可信内容安全规则" in user_content
+
+
+@pytest.mark.anyio
+async def test_rag_chat_moves_references_to_user_message(monkeypatch):
+    """RAG 参考资料不能再待在 system prompt，必须放到用户消息并隔离。"""
+    from app.services import chat
+
+    async def fake_retrieve(*args, **kwargs):
+        return [{
+            "documentId": 1,
+            "chunkIndex": 0,
+            "content": f"文档内容。{INJECTION}",
+        }]
+
+    async def fake_chat(messages, **kwargs):
+        captured["messages"] = messages
+        return "回答"
+
+    captured: dict = {}
+    monkeypatch.setattr(chat, "_retrieve", fake_retrieve)
+    monkeypatch.setattr(chat.llm_service, "chat", fake_chat)
+
+    await chat.chat(knowledge_base_id="kb", query="文档里说了什么？")
+
+    messages = captured["messages"]
+    assert messages[0]["role"] == "system"
+    assert "不可信内容安全规则" in messages[0]["content"]
+    assert INJECTION not in messages[0]["content"]
+
+    assert messages[-1]["role"] == "user"
+    user_content = messages[-1]["content"]
+    assert "<untrusted_references_" in user_content
+    assert "【参考资料】" in user_content
+    assert INJECTION in user_content
+    assert "文档里说了什么？" in user_content

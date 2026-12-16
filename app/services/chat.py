@@ -279,12 +279,18 @@ def _build_messages(
             管理端一条都没配时，最终回退到 prompts/rag_chat.txt。
     """
     context, truncated = _build_context(sources)
-    # 提示词优先用管理端配的（见 prompt_store），没配就回退 prompts/rag_chat.txt
-    system_prompt = prompt.render("rag_chat", prompt_id=prompt_id, context=context)
+    # system 只放回答规则；参考资料移到用户消息并用不可信标签隔离，
+    # 避免文档内容与系统指令处于同一优先级。
+    system_prompt = prompt.render("rag_chat", prompt_id=prompt_id, context="")
 
     messages: list[dict] = [{"role": "system", "content": system_prompt}]
     messages.extend(_trim_history(history))
-    messages.append({"role": "user", "content": query.strip()})
+    references = prompt.isolate_untrusted(context, "references")
+    user_content = (
+        f"【参考资料】\n{references}\n\n"
+        f"【用户问题】\n{query.strip()}"
+    )
+    messages.append({"role": "user", "content": user_content})
     return messages, truncated
 
 
