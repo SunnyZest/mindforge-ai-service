@@ -77,13 +77,15 @@ def test_knowledge_base_stats_reflects_document(api, auth, knowledge_base):
 
 def test_search_finds_relevant_chunk(api, auth, knowledge_base):
     """★ 检索必须真的召回内容 —— 这里失败通常意味着向量化是假成功。"""
-    sources = ok(api.post("/app/rag/search", headers=auth, json={
+    vo = ok(api.post("/app/rag/search", headers=auth, json={
         "knowledgeBaseId": knowledge_base["id"],
         "query": "上传文档后需要多久才能开始对话？",
         "topK": 5,
     }))
-    assert sources, "检索应该召回至少一段内容"
-    assert_camel_case(sources)
+    # data 是 RagSearchVO：{results, reranked, searchedKbCount}，不是数组
+    sources = vo.get("results") or []
+    assert sources, f"检索应该召回至少一段内容：{vo}"
+    assert_camel_case(vo)
 
     # ⚠️ SourceVO 刻意不带 content —— 引用溯源要按 chunkId 单独取（见 ChunkController 的说明）。
     #    这样列表接口不用把大段原文一起吐出来。
@@ -94,12 +96,13 @@ def test_search_finds_relevant_chunk(api, auth, knowledge_base):
 
 def test_chunk_can_be_fetched_for_citation(api, auth, knowledge_base):
     """引用溯源：按 chunkId 能取到原文。"""
-    sources = ok(api.post("/app/rag/search", headers=auth, json={
+    vo = ok(api.post("/app/rag/search", headers=auth, json={
         "knowledgeBaseId": knowledge_base["id"],
         "query": "支持哪些文档格式？",
         "topK": 3,
     }))
-    assert sources, "检索应该召回内容"
+    sources = vo.get("results") or []
+    assert sources, f"检索应该召回内容：{vo}"
 
     chunk = ok(api.get(f"/app/chunks/{sources[0]['chunkId']}", headers=auth))
     assert chunk.get("content"), f"按 chunkId 应该能取到原文：{chunk}"
