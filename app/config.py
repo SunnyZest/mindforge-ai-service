@@ -188,6 +188,12 @@ class Settings(BaseSettings):
     #    这里再加一层总上限兜底：到点一定抛错返回，让 Java 拿到可读的失败文案。
     llm_total_timeout_seconds: int = 420
 
+    # Agent 外部工具（HTTP_API / MCP_HTTP）允许访问的域名白名单，逗号分隔。
+    # 留空时：HTTP_API 只允许访问工具配置模板里的固定主机（模板主机含占位符则拒绝，
+    # 必须显式配白名单）；MCP_HTTP 只允许其管理员配置的固定主机。
+    # 配了白名单后，所有外部工具最终目标主机都必须命中白名单。
+    agent_tool_allowed_hosts: str = ""
+
     # ---------- 本服务 ----------
     service_port: int = 8000
 

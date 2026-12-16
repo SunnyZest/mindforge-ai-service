@@ -16,11 +16,12 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
 from app.clients.java_client import java_client
+from app.config import settings
 from app.core.ssrf import SsrfBlockedError, validate_url
 from app.services import agent_store, mcp_client, rag
 from app.services.agent_store import (
@@ -102,6 +103,44 @@ def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, n))
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _allowed_tool_hosts() -> set[str]:
+    raw = settings.agent_tool_allowed_hosts or ""
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
+def _enforce_tool_host_policy(final_url: str, template_url: str) -> None:
+    """限制外部工具有效目标主机：白名单优先，否则必须是模板里的固定主机。
+
+    防止模型参数改写工具 URL 的主机部分，把用户数据发往任意地址。
+    """
+    final_host = _host_of(final_url)
+    if not final_host:
+        raise ValueError("工具 URL 缺少主机名")
+
+    allowed = _allowed_tool_hosts()
+    if allowed:
+        if final_host not in allowed:
+            raise ValueError(f"工具目标域名不在白名单内：{final_host}")
+        return
+
+    try:
+        template_netloc = urlparse(template_url).netloc or ""
+    except ValueError:
+        template_netloc = ""
+    template_host = _host_of(template_url)
+    if not template_host or "{" in template_netloc:
+        raise ValueError("工具 URL 模板主机包含动态占位符，请先配置 AGENT_TOOL_ALLOWED_HOSTS 白名单")
+    if final_host != template_host:
+        raise ValueError(f"工具目标主机被改写：{final_host}")
 
 
 # ---------- BUILTIN 工具执行器 ----------
@@ -236,6 +275,7 @@ async def _exec_http_api(tool: AgentToolDef, args: dict[str, Any]) -> tuple[str,
     for k in used_keys:
         remaining_args.pop(k, None)
 
+    _enforce_tool_host_policy(rendered_url, tool.http_url)
     safe_url = await validate_url(rendered_url)
     method = (tool.http_method or "POST").upper()
     if method not in {"GET", "POST", "PUT"}:
@@ -269,6 +309,7 @@ async def _exec_mcp_http(tool: AgentToolDef, args: dict[str, Any]) -> tuple[str,
     """通过标准 MCP Client 远程调用外部 MCP Server 工具。"""
     if not tool.http_url:
         raise ValueError(f"MCP 工具 {tool.code} 未配置 MCP Server URL")
+    _enforce_tool_host_policy(tool.http_url, tool.http_url)
     remote_name = tool.mcp_tool_name or tool.code
     output = await mcp_client.call_tool(
         tool.http_url,
