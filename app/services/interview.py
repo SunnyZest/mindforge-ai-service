@@ -270,12 +270,84 @@ async def analyze_answer(
         scene=ai_usage.SCENE_INTERVIEW_ANALYZE,
     )
 
-    result = _normalize_analysis(extract_json_object(raw))
+    parsed = extract_json_object(raw)
+    result = _normalize_analysis(parsed)
+    _apply_point_constraints(result, parsed, expected_points or [], answer_clean)
 
     logger.info("答题分析完成：得分 %s，漏了 %d 个要点",
                 result["score"], len(result["missingPoints"]))
 
     return result
+
+
+def _norm_for_match(text: str) -> str:
+    return "".join((text or "").split()).lower()
+
+
+def _points_match(expected: str, actual: str) -> bool:
+    a, b = _norm_for_match(expected), _norm_for_match(actual)
+    if len(a) < 2 or len(b) < 2:
+        return False
+    return a == b or a in b or b in a
+
+
+def _apply_point_constraints(
+    result: dict[str, Any],
+    raw: dict[str, Any],
+    expected_points: list[str],
+    answer: str,
+) -> None:
+    """基于要点的服务器端硬约束，防止模型被注入一句话直接给高分。
+
+    - 每个要点必须在 pointHits 中声明 hit=true，且 evidence 逐字出现在候选人回答里；
+    - 按命中率给分数封顶：cap = 30 + 70 × 命中数 / 要点总数；
+    - 空回答强制 0 分；模型未返回 pointHits（旧版提示词）时跳过并告警。
+    """
+    points = [str(p).strip() for p in (expected_points or []) if str(p).strip()]
+    if not points:
+        return
+
+    if not answer.strip():
+        result["score"] = 0.0
+        technical = result.get("technical")
+        if isinstance(technical, dict):
+            technical["score"] = 0.0
+        result["missingPoints"] = points[:10]
+        return
+
+    raw_hits = raw.get("pointHits")
+    if not isinstance(raw_hits, list):
+        logger.warning("interview_analyze 未返回 pointHits，跳过要点硬约束（提示词可能未更新）")
+        return
+
+    norm_answer = _norm_for_match(answer)
+    hits = 0
+    missing: list[str] = []
+    for point in points:
+        matched = False
+        for item in raw_hits:
+            if not isinstance(item, dict):
+                continue
+            if not _points_match(point, str(item.get("point") or "")):
+                continue
+            if item.get("hit") is not True:
+                continue
+            evidence_norm = _norm_for_match(str(item.get("evidence") or ""))
+            if len(evidence_norm) >= 2 and evidence_norm in norm_answer:
+                matched = True
+                break
+        if matched:
+            hits += 1
+        else:
+            missing.append(point)
+
+    cap = round(30.0 + 70.0 * hits / len(points), 1)
+    if result.get("score") is not None:
+        result["score"] = min(result["score"], cap)
+    technical = result.get("technical")
+    if isinstance(technical, dict) and technical.get("score") is not None:
+        technical["score"] = min(technical["score"], cap)
+    result["missingPoints"] = missing[:10]
 
 
 def _normalize_analysis(raw: dict[str, Any]) -> dict[str, Any]:
