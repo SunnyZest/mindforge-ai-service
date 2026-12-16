@@ -201,6 +201,7 @@ class LlmService:
         timeout: float | None = None,
         scene: str = ai_usage.SCENE_UNKNOWN,
         user_id: str | int | None = None,
+        enable_thinking: bool | None = None,
     ) -> AsyncIterator[str]:
         """流式对话 —— 逐段吐出增量文本。
 
@@ -233,7 +234,7 @@ class LlmService:
         started = time.monotonic()
 
         stream = await self._open_stream(config, messages, final_temperature, final_max_tokens,
-                                         timeout, scene, user_id, started)
+                                         timeout, scene, user_id, started, enable_thinking)
 
         usage = None
         try:
@@ -261,7 +262,8 @@ class LlmService:
     async def _open_stream(self, config: "ai_config.ModelConfig", messages: list[dict],
                            temperature: float, max_tokens: int, timeout: float | None,
                            scene: str, user_id: str | int | None,
-                           started: float) -> AsyncIterator[object]:
+                           started: float,
+                           enable_thinking: bool | None = None) -> AsyncIterator[object]:
         """建流。
 
         ⚠️ 先带 {@code stream_options} 试一次 —— 它能让我们拿到流式的 token 用量，
@@ -278,6 +280,7 @@ class LlmService:
                 max_tokens=max_tokens,
                 timeout=timeout,
                 stream=True,
+                extra_body=_thinking_body(enable_thinking),
                 **extra,
             )
 

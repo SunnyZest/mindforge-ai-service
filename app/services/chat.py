@@ -38,6 +38,7 @@ async def chat(
     history: list[dict] | None = None,
     prompt_id: str | None = None,
     enable_rerank: bool = False,
+    enable_thinking: bool = False,
 ) -> dict:
     """基于知识库回答问题（或作为通用顾问直接解答）。
 
@@ -87,7 +88,8 @@ async def chat(
             prefix = _FALLBACK_PREFIX
 
         messages = _build_fallback_messages(query, history, prompt_id)
-        raw_answer = await llm_service.chat(messages, scene=ai_usage.SCENE_RAG_CHAT)
+        raw_answer = await llm_service.chat(messages, scene=ai_usage.SCENE_RAG_CHAT,
+                                           enable_thinking=enable_thinking)
         answer = f"{prefix}{raw_answer.strip()}"
         return {
             "answer": answer,
@@ -101,7 +103,8 @@ async def chat(
     messages, truncated = _build_messages(sources, query, history, prompt_id)
 
     # ---------- ③ 调模型 ----------
-    answer = await llm_service.chat(messages, scene=ai_usage.SCENE_RAG_CHAT)
+    answer = await llm_service.chat(messages, scene=ai_usage.SCENE_RAG_CHAT,
+                                           enable_thinking=enable_thinking)
 
     # 模型按 prompt 的约定，在资料答不了时会回答那句固定话术。
     # 靠这个判断「有没有实质回答」—— 比让模型额外输出 JSON 更省 token，
@@ -129,6 +132,7 @@ async def chat_stream(
     history: list[dict] | None = None,
     prompt_id: str | None = None,
     enable_rerank: bool = False,
+    enable_thinking: bool = False,
 ) -> AsyncIterator[dict]:
     """流式版 `chat()` —— 逐段吐事件，而不是攒完一次性返回。
 
@@ -198,7 +202,8 @@ async def chat_stream(
 
         messages = _build_fallback_messages(query, history, prompt_id)
         pieces: list[str] = [prefix] if prefix else []
-        async for piece in llm_service.chat_stream(messages, scene=ai_usage.SCENE_RAG_CHAT):
+        async for piece in llm_service.chat_stream(messages, scene=ai_usage.SCENE_RAG_CHAT,
+                                                  enable_thinking=enable_thinking):
             pieces.append(piece)
             yield {"type": "delta", "text": piece}
 
@@ -220,7 +225,8 @@ async def chat_stream(
     # ---------- ② 边收边吐 ----------
     # ⚠️ 必须自己把增量拼起来：hasAnswer 要拿完整回答才能判断
     pieces: list[str] = []
-    async for piece in llm_service.chat_stream(messages, scene=ai_usage.SCENE_RAG_CHAT):
+    async for piece in llm_service.chat_stream(messages, scene=ai_usage.SCENE_RAG_CHAT,
+                                                  enable_thinking=enable_thinking):
         pieces.append(piece)
         yield {"type": "delta", "text": piece}
 

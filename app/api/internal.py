@@ -117,6 +117,11 @@ class RagChatRequest(BaseModel):
         default=False,
         description="是否开启求职助手 Agent（Function Calling 多工具调度 + Skills 渐进式加载）模式",
     )
+    enableThinking: bool = Field(
+        default=False,
+        description="是否开启深度思考（模型先输出推理 token 再回答）。更慢、消耗更多 token；"
+                    "默认关闭。仅用户主动选择时开启，抽取类接口不走这个字段。",
+    )
     promptId: str | None = Field(
         default=None,
         description="回答风格 id（用户在界面上选的，见 GET /app/prompts）。"
@@ -141,6 +146,7 @@ async def rag_chat(req: RagChatRequest) -> dict:
             top_k=req.topK,
             history=[h.model_dump() for h in req.history],
             enable_rerank=req.enableRerank,
+            enable_thinking=req.enableThinking,
         )
         logger.info("Agent 对话请求：user=%s kb=%s conv=%s → hasAnswer=%s，%d 次工具调用，%d 个引用",
                     req.userId, req.knowledgeBaseId, req.conversationId,
@@ -154,6 +160,7 @@ async def rag_chat(req: RagChatRequest) -> dict:
         history=[h.model_dump() for h in req.history],
         prompt_id=req.promptId,
         enable_rerank=req.enableRerank,
+        enable_thinking=req.enableThinking,
     )
 
     logger.info("对话请求：user=%s kb=%s conv=%s → hasAnswer=%s，%d 个引用",
@@ -212,6 +219,7 @@ async def rag_chat_stream(req: RagChatRequest) -> StreamingResponse:
                     top_k=req.topK,
                     history=[h.model_dump() for h in req.history],
                     enable_rerank=req.enableRerank,
+                    enable_thinking=req.enableThinking,
                 )
                 if req.enableAgent
                 else chat.chat_stream(
@@ -221,6 +229,7 @@ async def rag_chat_stream(req: RagChatRequest) -> StreamingResponse:
                     history=[h.model_dump() for h in req.history],
                     prompt_id=req.promptId,
                     enable_rerank=req.enableRerank,
+                    enable_thinking=req.enableThinking,
                 )
             )
             async for evt in stream_iter:

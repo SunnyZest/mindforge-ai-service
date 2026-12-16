@@ -112,6 +112,7 @@ async def agent_chat_stream(
     top_k: int | None = None,
     history: list[dict] | None = None,
     enable_rerank: bool = False,
+    enable_thinking: bool = False,
     max_steps: int = MAX_AGENT_STEPS,
 ) -> AsyncIterator[dict[str, Any]]:
     """流式 ReAct Agent 对话生成器。
@@ -172,6 +173,7 @@ async def agent_chat_stream(
             tool_choice="auto",
             scene=ai_usage.SCENE_RAG_CHAT,
             user_id=user_id,
+            enable_thinking=enable_thinking,
         ):
             ctype = chunk.get("type")
             if ctype == "delta":
@@ -335,6 +337,7 @@ async def agent_chat_stream(
             messages,
             scene=ai_usage.SCENE_RAG_CHAT,
             user_id=user_id,
+            enable_thinking=enable_thinking,
         ):
             chunks.append(delta)
             yield {"type": "delta", "text": delta}
@@ -356,6 +359,7 @@ async def agent_chat(
     top_k: int | None = None,
     history: list[dict] | None = None,
     enable_rerank: bool = False,
+    enable_thinking: bool = False,
     max_steps: int = MAX_AGENT_STEPS,
 ) -> dict[str, Any]:
     """同步版 ReAct Agent 对话（复用流式引擎，返回与 `/rag/chat` 兼容的响应体）。"""
@@ -372,6 +376,7 @@ async def agent_chat(
         top_k=top_k,
         history=history,
         enable_rerank=enable_rerank,
+        enable_thinking=enable_thinking,
         max_steps=max_steps,
     ):
         t = evt.get("type")
