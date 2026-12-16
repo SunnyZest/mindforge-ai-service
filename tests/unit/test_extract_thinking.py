@@ -14,7 +14,7 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
-from app.services import invitation, llm, resume
+from app.services import invitation, job, llm, resume
 
 
 def _run(coro):
@@ -43,6 +43,16 @@ def test_invitation_extract_turns_thinking_off():
     with patch("app.services.invitation.llm_service.chat", new_callable=AsyncMock) as mock_chat:
         mock_chat.return_value = payload
         _run(invitation.extract_invitation(text="你好，10 月 30 日下午 2 点来面试。"))
+
+    assert mock_chat.await_count == 1
+    assert mock_chat.await_args.kwargs["enable_thinking"] is False
+
+
+def test_job_parse_turns_thinking_off():
+    payload = json.dumps({"title": "Java 后端", "skills": []})
+    with patch("app.services.job.llm_service.chat", new_callable=AsyncMock) as mock_chat:
+        mock_chat.return_value = payload
+        _run(job.parse_job("招聘 Java 后端，要求熟悉 Spring Boot、MySQL。"))
 
     assert mock_chat.await_count == 1
     assert mock_chat.await_args.kwargs["enable_thinking"] is False

@@ -68,6 +68,8 @@ async def parse_job(text: str) -> dict[str, Any]:
         max_tokens=settings.extract_max_tokens,
         timeout=settings.extract_timeout_seconds,
         scene=ai_usage.SCENE_JOB_PARSE,
+        # 纯抽取场景关思考：只抄原文里的字段，不需要推理
+        enable_thinking=settings.extract_enable_thinking,
     )
 
     structured = _normalize(extract_json_object(raw))
